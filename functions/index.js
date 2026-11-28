@@ -136,7 +136,7 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
   const [me,live]=await Promise.all([tx.get(doc('accounts',uid)).then(data),tx.get(sessionRef).then(data)]);
   if(!live||live.uid!==uid||live.expiresAt<=Date.now()||!me?.active||me.mustChange||live.version!==me.version)fail('Session expired. Sign in again.','unauthenticated');
   if(action==='logout'){tx.delete(sessionRef);return {};}
-  const owner=me.role==='owner', executive=owner||me.role==='executive';
+  const owner=me.role==='owner', leadership=owner||me.role==='leadership';
   const requireOwner=()=>{if(!owner)fail('Owner permission required.','permission-denied');};
   const get=async(c,id)=>data(await tx.get(doc(c,id)));
   const all=async c=>rows(await tx.get(db.collection(c)));
@@ -158,11 +158,11 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    const [awards,cycles,candidates,evaluations,assignments,winners,shifts,commendations,watchlist]=await Promise.all(['awards','cycles','candidates','evaluations','assignments','winners','shifts','commendations','watchlist'].map(all));
    const accounts=owner?(await all('accounts')).map(safeAccount):[];
    const history=owner?rows(await tx.get(db.collection('audit').orderBy('at','desc').limit(200))):[];
-   return {me:safeAccount(me),awards,cycles,candidates,commendations:executive?commendations:commendations.filter(x=>!x.archived).map(({id,candidateId,category,date,notes,author})=>({id,candidateId,category,date,notes,author:author===uid?uid:''})),watchlist:executive?watchlist:[],shifts:executive?shifts:shifts.map(({id,date,entries,cancelled})=>({id,date,entries,cancelled:!!cancelled})),evaluations:executive?evaluations:evaluations.filter(e=>e.evaluator===uid),assignments:executive?assignments:assignments.filter(a=>a.evaluator===uid),winners:executive?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})),accounts,history};
+   return {me:safeAccount(me),awards,cycles,candidates,commendations:leadership?commendations:commendations.filter(x=>!x.archived).map(({id,candidateId,category,date,notes,author})=>({id,candidateId,category,date,notes,author:author===uid?uid:''})),watchlist:leadership?watchlist:[],shifts:leadership?shifts:shifts.map(({id,date,entries,cancelled})=>({id,date,entries,cancelled:!!cancelled})),evaluations:leadership?evaluations:evaluations.filter(e=>e.evaluator===uid),assignments:leadership?assignments:assignments.filter(a=>a.evaluator===uid),winners:leadership?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})),accounts,history};
   }
   if(action==='saveCommendation'){
    const old=d.id?await get('commendations',d.id):null;
-   if(d.id&&(!old||old.archived||(!executive&&old.author!==uid)))fail('Commendation cannot be edited.','permission-denied');
+   if(d.id&&(!old||old.archived||(!leadership&&old.author!==uid)))fail('Commendation cannot be edited.','permission-denied');
    if(!commendationCategories.includes(d.category)||!validDate(d.date))fail('Choose a valid category and date.');
    const pick=await candidate(),c=pick.c;
    if(old&&old.candidateId!==c.id)fail('The recipient cannot be changed.');
@@ -172,12 +172,12 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    audit(tx,uid,action,{id,candidateId:c.id,previous:old||null});return {id};
   }
   if(action==='archiveCommendation'){
-   if(!executive)fail('Executive permission required.','permission-denied');
+   if(!leadership)fail('Leadership permission required.','permission-denied');
    const x=await get('commendations',d.id);if(!x||x.archived)fail('Active commendation not found.');
    const reason=cleanReason(d);tx.update(doc('commendations',x.id),{archived:true,archiveReason:reason,updatedAt:now});audit(tx,uid,action,{id:x.id,reason});return {};
   }
   if(action==='saveWatch'){
-   if(!executive)fail('Executive permission required.','permission-denied');
+   if(!leadership)fail('Leadership permission required.','permission-denied');
    const old=d.id?await get('watchlist',d.id):null;
    if(d.id&&!old)fail('Watch entry not found.');
    if(!watchStatuses.includes(d.status)||!validDate(d.reviewDate))fail('Choose a valid status and review date.');
@@ -190,7 +190,7 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    audit(tx,uid,action,{id,previous:old||null});return {id};
   }
   if(action==='rosterBulk'){
-   if(!executive)fail('Executive permission required.','permission-denied');
+   if(!leadership)fail('Leadership permission required.','permission-denied');
    if(!Array.isArray(d.usernames)||!d.usernames.length||d.usernames.length>100||!classes.includes(d.classification))fail('Enter 1–100 usernames and a valid classification.');
    const people=await all('candidates'), lookup=new Map();
    for(const c of people)for(const name of [c.normalized,...(c.aliases||[])])lookup.set(name,c);
@@ -208,19 +208,19 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    audit(tx,uid,action,{count:registered.length});return {registered};
   }
   if(action==='rosterAdd'){
-   if(!executive)fail('Executive permission required.','permission-denied');
+   if(!leadership)fail('Leadership permission required.','permission-denied');
    const pick=await candidate(),c=pick.c;
    if(pick.created)tx.create(doc('candidates',c.id),{...c,attendanceActive:true});
    else tx.update(doc('candidates',c.id),{attendanceActive:true});
    audit(tx,uid,action,{candidateId:c.id});return {};
   }
   if(action==='rosterRemove'){
-   if(!executive)fail('Executive permission required.','permission-denied');
+   if(!leadership)fail('Leadership permission required.','permission-denied');
    const c=await get('candidates',d.id);if(!c)fail('Candidate not found.');
    tx.update(doc('candidates',c.id),{attendanceActive:false});audit(tx,uid,action,{candidateId:c.id});return {};
   }
   if(action==='saveShift'){
-   if(!executive)fail('Executive permission required.','permission-denied');
+   if(!leadership)fail('Leadership permission required.','permission-denied');
    if(!validDate(d.date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(d.time))fail('Choose a valid shift date and time.');
    const old=d.id?await get('shifts',d.id):null;
    if(d.id&&!old)fail('Shift not found.');
