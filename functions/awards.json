@@ -364,5 +364,129 @@
       ]
     ],
     "active": true
+  },
+  {
+    "id": "alliance-golden",
+    "name": "The Golden Partnership",
+    "program": "alliance",
+    "eligibility": "alliance",
+    "threshold": 90,
+    "criteria": [
+      [
+        "Engagement",
+        20
+      ],
+      [
+        "Communication",
+        20
+      ],
+      [
+        "Collaboration",
+        25
+      ],
+      [
+        "Professionalism",
+        15
+      ],
+      [
+        "Positive impact",
+        20
+      ]
+    ],
+    "description": "Recognizes exceptional sustained collaboration, communication and mutual support.",
+    "active": true
+  },
+  {
+    "id": "alliance-sweet",
+    "name": "The Sweet Connection",
+    "program": "alliance",
+    "eligibility": "alliance",
+    "threshold": 80,
+    "criteria": [
+      [
+        "Engagement",
+        35
+      ],
+      [
+        "Communication",
+        15
+      ],
+      [
+        "Collaboration",
+        25
+      ],
+      [
+        "Professionalism",
+        10
+      ],
+      [
+        "Positive impact",
+        15
+      ]
+    ],
+    "description": "Recognizes active engagement through events, visits, shifts and positive interactions.",
+    "active": true
+  },
+  {
+    "id": "alliance-spirit",
+    "name": "The Shared Spirit",
+    "program": "alliance",
+    "eligibility": "alliance",
+    "threshold": 80,
+    "criteria": [
+      [
+        "Engagement",
+        15
+      ],
+      [
+        "Communication",
+        15
+      ],
+      [
+        "Collaboration",
+        15
+      ],
+      [
+        "Professionalism",
+        25
+      ],
+      [
+        "Positive impact",
+        30
+      ]
+    ],
+    "description": "Recognizes professionalism, kindness, community building and shared values.",
+    "active": true
+  },
+  {
+    "id": "alliance-blossom",
+    "name": "The Blossoming Alliance",
+    "program": "alliance",
+    "eligibility": "new alliance",
+    "threshold": 80,
+    "criteria": [
+      [
+        "Engagement",
+        20
+      ],
+      [
+        "Communication",
+        25
+      ],
+      [
+        "Collaboration",
+        20
+      ],
+      [
+        "Professionalism",
+        15
+      ],
+      [
+        "Positive impact",
+        20
+      ]
+    ],
+    "description": "Recognizes newer partnerships established within 90 days of the period end, demonstrating promise and initiative.",
+    "active": true
   }
 ]

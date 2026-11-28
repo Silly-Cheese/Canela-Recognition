@@ -6,6 +6,8 @@ const {initializeApp}=require('firebase-admin/app');
 const {getFirestore}=require('firebase-admin/firestore');
 const {key,normalize,validPassword,hashPassword,verify,temporary}=require('./security');
 const crypto=require('node:crypto');
+const {interactionTypes,allianceStatuses,allianceMilestones,allianceEligible,allianceCount}=require('./alliances');
+const allianceAwards=initialAwards.filter(a=>a.program==='alliance');
 const {defaultMilestones,defaultTemplate,metricLabels,activeWin,localDay,periods,metricCount}=require('./intelligence');
 const {validateEntries,validDate}=require('./attendance');
 initializeApp();
@@ -24,7 +26,7 @@ const safeAccount=({hash,...a})=>a;
 const validName=v=>{const n=str(v,64);if(!/^[a-zA-Z0-9_. -]+$/.test(n))fail('Use letters, numbers, spaces, dots, underscores or hyphens.');return n;};
 const roles=['leadership','executive'];
 const classes=['community','employee','new employee','management','executive'];
-const programs=['weekly','monthly','spotlight'];
+const programs=['weekly','monthly','spotlight','alliance'];
 const commendationCategories=["Customer service","Leadership & initiative","Kindness & compassion","Community involvement","Professionalism","Teamwork","Personal growth","Above and beyond"];
 const watchStatuses=["Under observation","Promising candidate","Ready for evaluation","Recognized","Archived"];
 const modes=['individual','collaborative','assigned','discretion'];
@@ -153,10 +155,15 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    if(!alias.empty)return {c:data(alias.docs[0]),created:false};
    return {c:{...proposed,id:existing?crypto.randomUUID():id},created:true};
   };
+  const recognitionCandidate=async(a)=>{
+   if(a.program!=='alliance'){if(d.subjectType==='alliance')fail('Individual awards require an individual candidate.');return candidate();}
+   if(d.subjectType!=='alliance'||!d.candidateId)fail('Select a registered alliance.');
+   const c=await get('alliances',d.candidateId);if(!c)fail('Alliance not found.');return {c,created:false};
+  };
   const persistCandidate=({c,created})=>{if(created)tx.create(doc('candidates',c.id),c);};
   const now=Date.now();
   const settingsRef=doc('settings','generation4');
-  const defaults={weekly:false,monthly:false,timezone:'America/Chicago',mode:'individual',template:defaultTemplate,milestones:defaultMilestones};
+  const defaults={weekly:false,monthly:false,alliance:false,timezone:'America/Chicago',mode:'individual',template:defaultTemplate,milestones:defaultMilestones};
   const readSettings=async()=>({...defaults,...(data(await tx.get(settingsRef))||{})});
   if(action==='saveGeneration4'){
    requireOwner();const current=await readSettings();
@@ -175,7 +182,7 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
     return {id,name:str(x.name,100),metric:x.metric,target:x.target,category,active:x.active!==false};
    });
    if(current.milestones.some(x=>!seen.has(x.id)))fail('Deactivate existing milestone rules instead of removing them.');
-   tx.set(settingsRef,encode({weekly:d.weekly===true,monthly:d.monthly===true,timezone:zone,mode:d.mode,template,milestones}));
+   tx.set(settingsRef,encode({weekly:d.weekly===true,monthly:d.monthly===true,alliance:d.alliance===true,timezone:zone,mode:d.mode,template,milestones}));
    audit(tx,uid,action);return {};
   }
   if(action==='confirmMilestone'){
@@ -205,22 +212,61 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    write('publications',c.id,{cycleId:c.id,publishedAt:now,publishedBy:uid,signature,channel:optional(d.channel,100)});
    audit(tx,uid,action,{id:c.id,previous:old||null});return {};
   }
+  if(action==='saveAlliance'){
+   if(!leadership)fail('Leadership permission required.','permission-denied');
+   const old=d.id?await get('alliances',d.id):null;if(d.id&&!old)fail('Alliance not found.');
+   const username=str(d.name,100),normalized=normalize(username);
+   if(!validDate(d.established)||!allianceStatuses.includes(d.status))fail('Choose a valid establishment date and status.');
+   if(!Array.isArray(d.representatives)||d.representatives.length>30)fail('Maximum 30 representatives.');
+   const representatives=[...new Set(d.representatives.map(x=>str(x,80)))];
+   const list=await all('alliances');if(list.some(x=>x.id!==old?.id&&x.normalized===normalized))fail('Alliance name already exists.');
+   const id=old?.id||'alliance-'+crypto.randomUUID();
+   write('alliances',id,{username,normalized,classification:'alliance',established:d.established,status:d.status,representatives,notes:optional(d.notes,2000),createdAt:old?.createdAt||now,updatedAt:now});
+   audit(tx,uid,action,{id,previous:old||null});return {id};
+  }
+  if(action==='saveAllianceInteraction'){
+   if(!leadership)fail('Leadership permission required.','permission-denied');
+   const old=d.id?await get('allianceInteractions',d.id):null;if(d.id&&(!old||old.archived))fail('Active interaction not found.');
+   const c=await get('alliances',d.allianceId);if(!c||(old&&old.allianceId!==c.id))fail('Invalid alliance.');
+   if(!interactionTypes.includes(d.type)||!validDate(d.date))fail('Choose a valid interaction type and date.');
+   let shift=null;if(d.shiftId){shift=await get('shifts',d.shiftId);if(d.type!=='Shift visit'||!shift||shift.cancelled||shift.date!==d.date)fail('Choose a valid shift on the interaction date.');}
+   const id=old?.id||crypto.randomUUID(),title=str(d.title,120),notes=str(d.notes,2000);
+   write('allianceInteractions',id,{allianceId:c.id,type:d.type,date:d.date,title,notes,representative:optional(d.representative,100),shiftId:shift?.id||'',archived:false,author:old?.author||uid,createdAt:old?.createdAt||now,updatedAt:now});
+   audit(tx,uid,action,{id,previous:old||null});return {};
+  }
+  if(action==='archiveAllianceInteraction'){
+   if(!leadership)fail('Leadership permission required.','permission-denied');
+   const x=await get('allianceInteractions',d.id);if(!x||x.archived)fail('Interaction not found.');
+   const reason=cleanReason(d);tx.update(doc('allianceInteractions',x.id),{archived:true,archiveReason:reason,updatedAt:now});audit(tx,uid,action,{id:x.id,reason});return {};
+  }
+  if(action==='confirmAllianceMilestone'){
+   if(!leadership)fail('Leadership permission required.','permission-denied');
+   const [c,settings,interactions]=await Promise.all([get('alliances',d.candidateId),readSettings(),all('allianceInteractions')]);
+   const rule=allianceMilestones.find(x=>x.id===d.ruleId);if(!c||!rule||c.status!=='Active')fail('Active alliance or milestone not found.');
+   const id=key(c.id+':'+rule.id),old=await get('milestoneRecords',id);
+   if(old&&!old.revoked)fail('Milestone already confirmed.');
+   const count=allianceCount(interactions,c,rule,localDay(new Date(now),settings.timezone));if(count<rule.target)fail('Milestone requirement not met.');
+   write('milestoneRecords',id,{candidateId:c.id,subjectType:'alliance',ruleId:rule.id,name:rule.name,metric:rule.type,target:rule.target,count,confirmedAt:now,confirmedBy:uid,revoked:false});
+   audit(tx,uid,action,{id,previous:old||null});return {};
+  }
   if(action==='state'){
    const mine=async(collection,field)=>rows(await tx.get(db.collection(collection).where(field,'==',uid)));
-   const [awards,cycles,candidates,evaluations,assignments,winners,shifts,commendations,watchlist,settings,milestoneRecords,publications,accounts,history]=await Promise.all([
-    all('awards'),all('cycles'),all('candidates'),leadership?all('evaluations'):mine('evaluations','evaluator'),leadership?all('assignments'):mine('assignments','evaluator'),all('winners'),all('shifts'),leadership?all('commendations'):rowsQueryActive(),leadership?all('watchlist'):[],readSettings(),all('milestoneRecords'),leadership?all('publications'):[],owner?all('accounts'):[],owner?tx.get(db.collection('audit').orderBy('at','desc').limit(200)).then(rows):[]
+   const [awards,cycles,candidates,evaluations,assignments,winners,shifts,commendations,watchlist,settings,milestoneRecords,publications,accounts,history,alliances,allianceInteractions]=await Promise.all([
+    all('awards'),all('cycles'),all('candidates'),leadership?all('evaluations'):mine('evaluations','evaluator'),leadership?all('assignments'):mine('assignments','evaluator'),all('winners'),all('shifts'),leadership?all('commendations'):rowsQueryActive(),leadership?all('watchlist'):[],readSettings(),all('milestoneRecords'),leadership?all('publications'):[],owner?all('accounts'):[],owner?tx.get(db.collection('audit').orderBy('at','desc').limit(200)).then(rows):[],all('alliances'),all('allianceInteractions')
    ]);
    async function rowsQueryActive(){return rows(await tx.get(db.collection('commendations').where('archived','==',false)));}
    // Demand-driven cycle automation; no scheduler, extra services or permissions.
    const currentPeriods=periods(localDay(new Date(now),settings.timezone));
+   const monthly=currentPeriods.find(p=>p.program==='monthly');currentPeriods.push({...monthly,program:'alliance',name:'Alliance Honors · '+monthly.name});
    const suppressed=await Promise.all(currentPeriods.map(p=>get('deletedCyclePeriods',key([p.program,p.start,p.end].join(':')))));
+   for(const a of allianceAwards)if(!awards.some(x=>x.id===a.id)){tx.create(doc('awards',a.id),encode(a));awards.push(a);}
    for(const [i,p] of currentPeriods.entries()){
     if(!settings[p.program]||suppressed[i]||cycles.some(c=>c.program===p.program&&c.start===p.start&&c.end===p.end))continue;
     const id=key([p.program,p.start,p.end].join(':'));
     const cycle={...p,id,mode:settings.mode,closed:false,createdAt:now,automatic:true};
     tx.create(doc('cycles',id),cycle);cycles.push(cycle);audit(tx,uid,'automatic-cycle-created',{id,program:p.program});
    }
-   return {me:safeAccount(me),awards,cycles,candidates,commendations:leadership?commendations:commendations.filter(x=>!x.archived).map(({id,candidateId,category,date,notes,author})=>({id,candidateId,category,date,notes,author:author===uid?uid:''})),watchlist:leadership?watchlist:[],shifts:leadership?shifts:shifts.map(({id,date,entries,cancelled})=>({id,date,entries,cancelled:!!cancelled})),evaluations,assignments,winners:leadership?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})),accounts:accounts.map(safeAccount),history,settings:owner?settings:{milestones:settings.milestones,template:leadership?settings.template:defaultTemplate,timezone:settings.timezone},milestoneRecords:leadership?milestoneRecords:milestoneRecords.filter(x=>!x.revoked).map(({id,candidateId,ruleId,name,confirmedAt})=>({id,candidateId,ruleId,name,confirmedAt})),publications};
+   return {me:safeAccount(me),awards,cycles,candidates,alliances:leadership?alliances:alliances.map(({id,username,normalized,classification,established,status})=>({id,username,normalized,classification,established,status})),allianceInteractions:leadership?allianceInteractions:allianceInteractions.filter(x=>!x.archived).map(({id,allianceId,type,date,title,notes})=>({id,allianceId,type,date,title,notes})),commendations:leadership?commendations:commendations.filter(x=>!x.archived).map(({id,candidateId,category,date,notes,author})=>({id,candidateId,category,date,notes,author:author===uid?uid:''})),watchlist:leadership?watchlist:[],shifts:leadership?shifts:shifts.map(({id,date,entries,cancelled})=>({id,date,entries,cancelled:!!cancelled})),evaluations,assignments,winners:leadership?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})),accounts:accounts.map(safeAccount),history,settings:owner?settings:{milestones:settings.milestones,template:leadership?settings.template:defaultTemplate,timezone:settings.timezone},milestoneRecords:leadership?milestoneRecords:milestoneRecords.filter(x=>!x.revoked).map(({id,candidateId,ruleId,name,confirmedAt})=>({id,candidateId,ruleId,name,confirmedAt})),publications};
   }
   if(action==='saveCommendation'){
    const old=d.id?await get('commendations',d.id):null;
@@ -243,12 +289,14 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    const old=d.id?await get('watchlist',d.id):null;
    if(d.id&&!old)fail('Watch entry not found.');
    if(!watchStatuses.includes(d.status)||!validDate(d.reviewDate))fail('Choose a valid status and review date.');
-   const pick=await candidate(),c=pick.c;
-   if(old&&old.candidateId!==c.id)fail('The candidate cannot be changed.');
    const award=d.awardId?await get('awards',d.awardId):null;
+   const alliance=d.subjectType==='alliance';
+   if(award&&((award.program==='alliance')!==alliance))fail('Award does not match the candidate type.');
+   const pick=alliance?await recognitionCandidate({program:'alliance'}):await candidate(),c=pick.c;
+   if(old&&old.candidateId!==c.id)fail('The candidate cannot be changed.');
    if(d.awardId&&!award)fail('Award not found.');
    const reason=str(d.notes,1500),id=old?.id||crypto.randomUUID();
-   persistCandidate(pick);write('watchlist',id,{candidateId:c.id,awardId:award?.id||'',status:d.status,reviewDate:d.reviewDate,notes:reason,author:old?.author||uid,createdAt:old?.createdAt||now,updatedAt:now});
+   persistCandidate(pick);write('watchlist',id,{candidateId:c.id,subjectType:alliance?'alliance':'individual',awardId:award?.id||'',status:d.status,reviewDate:d.reviewDate,notes:reason,author:old?.author||uid,createdAt:old?.createdAt||now,updatedAt:now});
    audit(tx,uid,action,{id,previous:old||null});return {id};
   }
   if(action==='rosterBulk'){
@@ -330,7 +378,7 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
   }
   if(action==='quickCycle'){
    requireOwner();
-   if(!['weekly','monthly'].includes(d.program)||!/^\d{4}-\d{2}-\d{2}$/.test(d.start)||!/^\d{4}-\d{2}-\d{2}$/.test(d.end)||d.start>d.end||!Number.isFinite(Date.parse(d.start))||!Number.isFinite(Date.parse(d.end)))fail('Invalid period.');
+   if(!['weekly','monthly','alliance'].includes(d.program)||!/^\d{4}-\d{2}-\d{2}$/.test(d.start)||!/^\d{4}-\d{2}-\d{2}$/.test(d.end)||d.start>d.end||!Number.isFinite(Date.parse(d.start))||!Number.isFinite(Date.parse(d.end)))fail('Invalid period.');
    const list=await all('cycles'), existing=list.find(c=>c.program===d.program&&c.start===d.start&&c.end===d.end);
    if(existing)return {id:existing.id,existing:true};
    const periodId=key([d.program,d.start,d.end].join(':'));
@@ -378,7 +426,7 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
   }
   if(action==='saveAward'){
    requireOwner();const a=d.award;
-   if(!a||!programs.includes(a.program)||![...classes,'staff','everyone'].includes(a.eligibility)||!Number.isInteger(a.threshold)||a.threshold<0||a.threshold>100||!Array.isArray(a.criteria)||!a.criteria.length||a.criteria.length>20)fail('Invalid award.');
+   if(!a||!programs.includes(a.program)||!(a.program==='alliance'?['alliance','new alliance']:[...classes,'staff','everyone']).includes(a.eligibility)||!Number.isInteger(a.threshold)||a.threshold<0||a.threshold>100||!Array.isArray(a.criteria)||!a.criteria.length||a.criteria.length>20)fail('Invalid award.');
    const criteria=a.criteria.map(c=>[str(c[0],100),c[1]]);
    if(criteria.some(c=>!Number.isInteger(c[1])||c[1]<1)||criteria.reduce((s,c)=>s+c[1],0)!==100)fail('Criterion weights must total 100.');
    const id=a.id||crypto.randomUUID(),old=a.id?await get('awards',id):null;
@@ -390,10 +438,10 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    if(cycle.closed||!a.active)fail('Cycle or award is closed.');
    if(!owner&&['individual','discretion'].includes(cycle.mode))fail('This cycle is reserved for the owner.','permission-denied');
    if(old&&(old.evaluator!==uid||old.cycleId!==cycle.id||old.awardId!==a.id||old.excluded||old.overridden))fail('This evaluation cannot be edited.','permission-denied');
-   const pick=await candidate(),c=pick.c;
+   const pick=await recognitionCandidate(a),c=pick.c;
    if(old&&old.candidateId!==c.id)fail('Candidate cannot be changed on an existing evaluation.');
-   if(normalize(me.username)===c.normalized||c.aliases?.includes(normalize(me.username)))fail('You cannot evaluate yourself.');
-   if(!eligible(a,c)&&!owner)fail('Candidate classification does not match award.');
+   if(a.program!=='alliance'&&(normalize(me.username)===c.normalized||c.aliases?.includes(normalize(me.username))))fail('You cannot evaluate yourself.');
+   if(a.program==='alliance'?!allianceEligible(a,c,cycle.end):(!eligible(a,c)&&!owner))fail('Candidate is not eligible for this award.');
    const rubric=old?.rubric||a.criteria, total=validScores({criteria:rubric},d.scores);
    const id=key([cycle.id,a.id,c.id,uid].join(':')), existing=await get('evaluations',id);
    if(existing&&!old)fail('You already have an evaluation for this candidate and award. Edit it from My Evaluations.');
@@ -416,7 +464,8 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    requireOwner();const [a,cycle,evaluator]=await Promise.all([get('awards',d.awardId),get('cycles',d.cycleId),get('accounts',d.evaluator)]);cycleKey(cycle,a);
    if(cycle.closed||!evaluator?.active)fail('Cycle or evaluator unavailable.');
    if(['individual','discretion'].includes(cycle.mode)&&evaluator.role!=='owner')fail('Switch to collaborative or assigned mode to delegate evaluations.');
-   const pick=await candidate(),c=pick.c,id=key([cycle.id,a.id,c.id,evaluator.id].join(':'));
+   const pick=await recognitionCandidate(a),c=pick.c,id=key([cycle.id,a.id,c.id,evaluator.id].join(':'));
+   if(a.program==='alliance'&&!allianceEligible(a,c,cycle.end))fail('Alliance is not eligible for this award.');
    const existing=await get('assignments',id), evaluated=await get('evaluations',id);
    if(existing)fail('Assignment already exists.');
    persistCandidate(pick);write('assignments',id,{cycleId:cycle.id,awardId:a.id,awardName:a.name,candidateId:c.id,username:c.username,evaluator:evaluator.id,evaluatorName:evaluator.username,status:evaluated&&!evaluated.draft?'completed':'pending',deadline:optional(d.deadline,30)});audit(tx,uid,action,{id});return {};
@@ -433,14 +482,15 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
   }
   if(action==='saveWinner'){
    requireOwner();const [a,cycle]=await Promise.all([get('awards',d.awardId),get('cycles',d.cycleId)]);cycleKey(cycle,a);
-   const pick=d.unawarded===true?null:await candidate(),c=pick?.c;
+   const pick=d.unawarded===true?null:await recognitionCandidate(a),c=pick?.c;
+   if(c&&a.program==='alliance'&&!allianceEligible(a,c,cycle.end))fail('Alliance is not eligible for this award.');
    const id=key(cycle.id+':'+a.id),old=await get('winners',id);
    const evals=rows(await tx.get(db.collection('evaluations').where('cycleId','==',cycle.id))).filter(e=>e.awardId===a.id&&e.candidateId===c?.id&&!e.draft&&!e.excluded);
    const score=evals.length?Math.round(evals.reduce((s,e)=>s+e.total,0)/evals.length*10)/10:null;
    const pending=rows(await tx.get(db.collection('assignments').where('cycleId','==',cycle.id))).some(e=>e.awardId===a.id&&e.status==='pending');
    const prior=rows(await tx.get(db.collection('winners').where('awardId','==',a.id))).filter(w=>w.candidateId===c?.id&&w.cycleId!==cycle.id&&!w.revoked&&!w.unawarded&&w.date<cycle.end).sort((a,b)=>b.date.localeCompare(a.date))[0];
    const recent=prior&&a.program==='weekly'&&(Date.parse(cycle.end)-Date.parse(prior.date))/86400000<=7;
-   const override=!!(old||cycle.closed||pending||score===null||score<a.threshold||!c||!eligible(a,c)||recent);
+   const override=!!(old||cycle.closed||pending||score===null||score<a.threshold||!c||(a.program!=='alliance'&&!eligible(a,c))||recent);
    const reason=override?cleanReason(d):optional(d.reason);
    if(pick)persistCandidate(pick);
    write('winners',id,{cycleId:cycle.id,awardId:a.id,awardName:a.name,program:a.program,candidateId:c?.id||null,username:c?.username||'',classification:c?.classification||'',score,date:cycle.end,unawarded:!c,revoked:false,reason,selectedBy:uid,selectedAt:now,notes:optional(d.notes),evaluationIds:evals.map(e=>e.id)});
