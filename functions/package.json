@@ -6,7 +6,7 @@
     "node": "22"
   },
   "scripts": {
-    "check": "node --check index.js && node --check security.js && node --check bootstrap.js && node --test"
+    "check": "node --check index.js && node --check security.js && node --check bootstrap.js && node --check owner-hash.js && node --test"
   },
   "dependencies": {
     "firebase-admin": "^13.0.0",
