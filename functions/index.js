@@ -161,7 +161,6 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
   if(action==='rosterAdd'){
    if(!executive)fail('Executive permission required.','permission-denied');
    const pick=await candidate(),c=pick.c;
-   if(c.classification==='community')fail('Only staff may be added to the shift roster. Update their classification first.');
    if(pick.created)tx.create(doc('candidates',c.id),{...c,attendanceActive:true});
    else tx.update(doc('candidates',c.id),{attendanceActive:true});
    audit(tx,uid,action,{candidateId:c.id});return {};
@@ -177,9 +176,9 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    const old=d.id?await get('shifts',d.id):null;
    if(d.id&&!old)fail('Shift not found.');
    if(old&&(old.cancelled||old.version!==d.version))fail('Shift changed or was cancelled. Refresh and try again.');
-   const staff=await all('candidates'), active=staff.filter(c=>c.attendanceActive&&c.classification!=='community');
-   const allowed=new Set(old?old.entries.map(e=>e.candidateId):active.map(c=>c.id));
-   if(!validateEntries(d.entries,allowed))fail('Record one attendance status for each roster member. Refresh if the roster changed.');
+   const people=await all('candidates'), active=people.filter(c=>c.attendanceActive);
+   const allowed=new Set([...active.map(c=>c.id),...(old?.entries||[]).map(e=>e.candidateId)]);
+   if(!validateEntries(d.entries,allowed))fail('Invalid participant or duplicate entry. Refresh if the roster changed.');
    const entries=d.entries.map(e=>({candidateId:e.candidateId,status:e.status}));
    const id=old?.id||crypto.randomUUID();
    write('shifts',id,{title:str(d.title,100),date:d.date,time:d.time,host:optional(d.host,100),notes:optional(d.notes,1000),entries,cancelled:false,version:(old?.version||0)+1,createdAt:old?.createdAt||now,createdBy:old?.createdBy||uid,updatedAt:now,updatedBy:uid});
