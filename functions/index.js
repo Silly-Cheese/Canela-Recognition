@@ -105,7 +105,7 @@ exports.api=onCall(opts,async req=>{
    const [awards,cycles,candidates,evaluations,assignments,winners]=await Promise.all(['awards','cycles','candidates','evaluations','assignments','winners'].map(all));
    const accounts=owner?(await all('accounts')).map(safeAccount):[];
    const history=owner?rows(await tx.get(db.collection('audit').orderBy('at','desc').limit(200))):[];
-   return {me:safeAccount(me),awards,cycles,candidates,evaluations:executive?evaluations:evaluations.filter(e=>e.evaluator===uid),assignments:executive?assignments:assignments.filter(a=>a.evaluator===uid),winners:executive?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked})),accounts,history};
+   return {me:safeAccount(me),awards,cycles,candidates,evaluations:executive?evaluations:evaluations.filter(e=>e.evaluator===uid),assignments:executive?assignments:assignments.filter(a=>a.evaluator===uid),winners:executive?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})),accounts,history};
   }
   if(action==='changePassword'){
    if(!await verify(d.password,me.hash))fail('Current password incorrect.');
@@ -159,6 +159,7 @@ exports.api=onCall(opts,async req=>{
   if(action==='saveEvaluation'){
    const [a,cycle,old]=await Promise.all([get('awards',d.awardId),get('cycles',d.cycleId),d.id?get('evaluations',d.id):null]);cycleKey(cycle,a);
    if(cycle.closed||!a.active)fail('Cycle or award is closed.');
+   if(!owner&&['individual','discretion'].includes(cycle.mode))fail('This cycle is reserved for the owner.','permission-denied');
    if(old&&(old.evaluator!==uid||old.cycleId!==cycle.id||old.awardId!==a.id||old.excluded||old.overridden))fail('This evaluation cannot be edited.','permission-denied');
    const pick=await candidate(),c=pick.c;
    if(old&&old.candidateId!==c.id)fail('Candidate cannot be changed on an existing evaluation.');
@@ -169,14 +170,23 @@ exports.api=onCall(opts,async req=>{
    if(existing&&!old)fail('You already have an evaluation for this candidate and award. Edit it from My Evaluations.');
    const draft=d.draft===true, notes=draft?optional(d.notes):str(d.notes,2000);
    const matching=await tx.get(db.collection('assignments').where('evaluator','==',uid));
+   const matched=matching.docs.filter(s=>{const x=s.data();return x.cycleId===cycle.id&&x.awardId===a.id&&x.candidateId===c.id;});
+   if(!owner&&cycle.mode==='assigned'&&!matched.some(s=>['pending','completed'].includes(s.data().status)))fail('An assignment is required for this cycle.','permission-denied');
+   let replacement=null;
+   if(d.replacementAssignmentId){
+    requireOwner(); replacement=await get('assignments',d.replacementAssignmentId);
+    if(!replacement||replacement.status!=='pending'||replacement.evaluator===uid||replacement.cycleId!==cycle.id||replacement.awardId!==a.id||replacement.candidateId!==c.id)fail('Replacement assignment no longer matches.');
+   }
    persistCandidate(pick);
    write('evaluations',id,{cycleId:cycle.id,awardId:a.id,awardName:a.name,candidateId:c.id,username:c.username,evaluator:uid,evaluatorName:me.username,rubric,scores:d.scores,total,notes,draft,excluded:false,createdAt:old?.createdAt||now,updatedAt:now});
    if(!draft)for(const s of matching.docs){const x=s.data();if(x.cycleId===cycle.id&&x.awardId===a.id&&x.candidateId===c.id&&x.status==='pending')tx.update(s.ref,{status:'completed'});}
+   if(replacement&&!draft){tx.update(doc('assignments',replacement.id),{status:'replaced',replacementEvaluationId:id,replacedBy:uid});audit(tx,uid,'replace-assigned-evaluation',{assignmentId:replacement.id,evaluationId:id});}
    audit(tx,uid,action,{id,previous:old||null,draft});return {id};
   }
   if(action==='assign'){
    requireOwner();const [a,cycle,evaluator]=await Promise.all([get('awards',d.awardId),get('cycles',d.cycleId),get('accounts',d.evaluator)]);cycleKey(cycle,a);
    if(cycle.closed||!evaluator?.active)fail('Cycle or evaluator unavailable.');
+   if(['individual','discretion'].includes(cycle.mode)&&evaluator.role!=='owner')fail('Switch to collaborative or assigned mode to delegate evaluations.');
    const pick=await candidate(),c=pick.c,id=key([cycle.id,a.id,c.id,evaluator.id].join(':'));
    const existing=await get('assignments',id), evaluated=await get('evaluations',id);
    if(existing)fail('Assignment already exists.');

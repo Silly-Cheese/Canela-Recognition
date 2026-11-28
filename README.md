@@ -30,10 +30,10 @@ Recovery: run the same bootstrap script with -Recover using administrative Googl
 
 ## Using the center
 
-1. Create a weekly, monthly or spotlight cycle from Recognition cycles. Cycle dates and mode are manually controlled; individual mode is the default.
+1. Create a weekly, monthly or spotlight cycle from Recognition cycles. Cycle dates and mode are manually controlled; individual mode is the default. Individual and discretion modes restrict evaluations to the owner, collaborative allows leadership submissions, and assigned requires a matching assignment for non-owner submissions.
 2. Create Leadership or Executive accounts if desired. Privately provide the generated temporary password; it expires in 72 hours. The first password change is mandatory and no usable Firebase token is issued before it succeeds.
 3. Open New evaluation, choose a cycle and award, enter a candidate username or select a previous match, complete the rubric and submit or save a draft.
-4. The owner can optionally assign evaluations, waive missing assignments, evaluate independently, override or exclude submitted evaluations and record a direct winner or unawarded outcome with justification.
+4. The owner can optionally assign evaluations, waive missing assignments, submit replacement evaluations in their own name, evaluate independently, override or exclude submitted evaluations and record a direct winner or unawarded outcome with justification.
 5. Results averages submitted, non-excluded reviews. A low score, closed cycle, missing review or no review does not prohibit an owner selection; a reason is required.
 6. Recognition Registry records winners and permits revocation, correction and CSV export. To enter historical winners, create a past-dated cycle, then record an outcome.
 7. Candidate Directory supports username aliases and profile edits. Merging candidates preserves evaluation and assignment IDs through migration, updates linked award records, and blocks conflicting duplicate reviews.
