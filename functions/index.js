@@ -242,7 +242,7 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
   if(action==='confirmAllianceMilestone'){
    if(!leadership)fail('Leadership permission required.','permission-denied');
    const [c,settings,interactions]=await Promise.all([get('alliances',d.candidateId),readSettings(),all('allianceInteractions')]);
-   const rule=allianceMilestones.find(x=>x.id===d.ruleId);if(!c||!rule)fail('Alliance or milestone not found.');
+   const rule=allianceMilestones.find(x=>x.id===d.ruleId);if(!c||!rule||c.status!=='Active')fail('Active alliance or milestone not found.');
    const id=key(c.id+':'+rule.id),old=await get('milestoneRecords',id);
    if(old&&!old.revoked)fail('Milestone already confirmed.');
    const count=allianceCount(interactions,c,rule,localDay(new Date(now),settings.timezone));if(count<rule.target)fail('Milestone requirement not met.');
