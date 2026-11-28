@@ -350,7 +350,7 @@ async function actions(action,id){switch(action){
  case 'openAutomation':goto('automation');break;
  case 'publishCycle':publishingModal(by(S.cycles,id));break;
  case 'copyPublish':await navigator.clipboard.writeText($('publish-text').value);notify('Announcement copied.');break;
- case 'markPublished':showModal('Mark announcement as published',form('published-form','<p>Confirm only after manually posting the announcement in Discord.</p>'+field('Channel (optional)',inp('channel','#announcements','','text',false)),'Confirm published'));bindForm('published-form',d=>save('markPublished',{id,channel:d.channel},'Publication recorded.'));break;
+ case 'markPublished':{const signature=publicationSignature(by(S.cycles,id));showModal('Mark announcement as published',form('published-form','<p>Confirm only after manually posting the announcement in Discord.</p>'+field('Channel (optional)',inp('channel','#announcements','','text',false)),'Confirm published'));bindForm('published-form',d=>save('markPublished',{id,signature,channel:d.channel},'Publication recorded.'));break;}
  case 'certificate':certificate(by(S.winners,id));break;
  case 'printCertificate':window.print();break;
  case 'confirmMilestone':{const [candidateId,ruleId]=id.split(':');if(confirm('Confirm this milestone from the recorded evidence?'))await save('confirmMilestone',{candidateId,ruleId},'Milestone confirmed.');break;}

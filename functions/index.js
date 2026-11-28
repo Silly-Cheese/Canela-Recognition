@@ -199,8 +199,10 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    requireOwner();const c=await get('cycles',d.id);if(!c)fail('Cycle not found.');
    const wins=(await all('winners')).filter(w=>w.cycleId===c.id&&activeWin(w));
    if(!wins.length)fail('No recipients to publish.');
+   const signature=wins.map(w=>w.id+':'+w.selectedAt).sort().join('|');
+   if(d.signature!==signature)fail('Award selections have changed. Refresh and prepare the announcement again.');
    const old=await get('publications',c.id);
-   write('publications',c.id,{cycleId:c.id,publishedAt:now,publishedBy:uid,signature:wins.map(w=>w.id+':'+w.selectedAt).sort().join('|'),channel:optional(d.channel,100)});
+   write('publications',c.id,{cycleId:c.id,publishedAt:now,publishedBy:uid,signature,channel:optional(d.channel,100)});
    audit(tx,uid,action,{id:c.id,previous:old||null});return {};
   }
   if(action==='state'){
