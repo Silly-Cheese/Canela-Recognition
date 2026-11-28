@@ -76,6 +76,10 @@ function newCandidate(d){
 exports.api=onCall(opts,async req=>{
  if(!req.auth)fail('Sign in required.','unauthenticated');
  const d=req.data||{}, action=d.action, uid=req.auth.uid;
+ // Reject invalid sessions before expensive password operations; transaction rechecks authorization.
+ const initial=data(await doc('accounts',uid).get());
+ if(!initial?.active||initial.mustChange||req.auth.token.sessionVersion!==initial.version)fail('Session expired. Sign in again.','unauthenticated');
+ if(['createAccount','resetAccount'].includes(action)&&initial.role!=='owner')fail('Owner permission required.','permission-denied');
  // Precompute expensive hashes outside Firestore transactions.
  let generated, hash;
  if(action==='createAccount'||action==='resetAccount'){generated=temporary();hash=await hashPassword(generated);}
@@ -92,12 +96,12 @@ exports.api=onCall(opts,async req=>{
    if(d.candidateId){const c=await get('candidates',d.candidateId);if(!c)fail('Candidate not found.');return {c,created:false};}
    const proposed=newCandidate(d), id=key(proposed.normalized);
    const existing=await get('candidates',id);
-   if(existing)return {c:existing,created:false};
+   if(existing&&(existing.normalized===proposed.normalized||existing.aliases?.includes(proposed.normalized)))return {c:existing,created:false};
    const named=await tx.get(db.collection('candidates').where('normalized','==',proposed.normalized).limit(1));
    if(!named.empty)return {c:data(named.docs[0]),created:false};
    const alias=await tx.get(db.collection('candidates').where('aliases','array-contains',proposed.normalized).limit(1));
    if(!alias.empty)return {c:data(alias.docs[0]),created:false};
-   return {c:{...proposed,id},created:true};
+   return {c:{...proposed,id:existing?crypto.randomUUID():id},created:true};
   };
   const persistCandidate=({c,created})=>{if(created)tx.create(doc('candidates',c.id),c);};
   const now=Date.now();
@@ -134,10 +138,20 @@ exports.api=onCall(opts,async req=>{
    }else tx.update(doc('accounts',a.id),{version:a.version+1});
    audit(tx,uid,action,{target:a.id});return {};
   }
+  if(action==='quickCycle'){
+   requireOwner();
+   if(!['weekly','monthly'].includes(d.program)||!/^\d{4}-\d{2}-\d{2}$/.test(d.start)||!/^\d{4}-\d{2}-\d{2}$/.test(d.end)||d.start>d.end||!Number.isFinite(Date.parse(d.start))||!Number.isFinite(Date.parse(d.end)))fail('Invalid period.');
+   const list=await all('cycles'), existing=list.find(c=>c.program===d.program&&c.start===d.start&&c.end===d.end);
+   if(existing)return {id:existing.id,existing:true};
+   const id=key([d.program,d.start,d.end].join(':'));
+   tx.create(doc('cycles',id),{program:d.program,name:str(d.name,100),mode:'individual',start:d.start,end:d.end,closed:false,createdAt:now});
+   audit(tx,uid,action,{id});return {id};
+  }
   if(action==='saveCycle'){
    requireOwner();
    if(!programs.includes(d.program)||!modes.includes(d.mode)||!/^\d{4}-\d{2}-\d{2}$/.test(d.start)||!/^\d{4}-\d{2}-\d{2}$/.test(d.end)||d.start>d.end||!Number.isFinite(Date.parse(d.start))||!Number.isFinite(Date.parse(d.end)))fail('Invalid cycle dates or mode.');
    const id=d.id||crypto.randomUUID(), old=d.id?await get('cycles',id):null;
+   const existing=await all('cycles');if(existing.some(x=>x.id!==id&&x.program===d.program&&x.start===d.start&&x.end===d.end))fail('A cycle for this program and date range already exists.');
    if(old&&old.program!==d.program)fail('Cycle program cannot be changed.');
    write('cycles',id,{program:d.program,name:str(d.name,100),mode:d.mode,start:d.start,end:d.end,closed:old?.closed||false,createdAt:old?.createdAt||now});
    audit(tx,uid,action,{id});return {id};
@@ -209,7 +223,9 @@ exports.api=onCall(opts,async req=>{
    const evals=rows(await tx.get(db.collection('evaluations').where('cycleId','==',cycle.id))).filter(e=>e.awardId===a.id&&e.candidateId===c?.id&&!e.draft&&!e.excluded);
    const score=evals.length?Math.round(evals.reduce((s,e)=>s+e.total,0)/evals.length*10)/10:null;
    const pending=rows(await tx.get(db.collection('assignments').where('cycleId','==',cycle.id))).some(e=>e.awardId===a.id&&e.status==='pending');
-   const override=!!(old||cycle.closed||pending||score===null||score<a.threshold||!c||!eligible(a,c));
+   const prior=rows(await tx.get(db.collection('winners').where('awardId','==',a.id))).filter(w=>w.candidateId===c?.id&&w.cycleId!==cycle.id&&!w.revoked&&!w.unawarded&&w.date<cycle.end).sort((a,b)=>b.date.localeCompare(a.date))[0];
+   const recent=prior&&a.program==='weekly'&&(Date.parse(cycle.end)-Date.parse(prior.date))/86400000<=7;
+   const override=!!(old||cycle.closed||pending||score===null||score<a.threshold||!c||!eligible(a,c)||recent);
    const reason=override?cleanReason(d):optional(d.reason);
    if(pick)persistCandidate(pick);
    write('winners',id,{cycleId:cycle.id,awardId:a.id,awardName:a.name,program:a.program,candidateId:c?.id||null,username:c?.username||'',classification:c?.classification||'',score,date:cycle.end,unawarded:!c,revoked:false,reason,selectedBy:uid,selectedAt:now,notes:optional(d.notes),evaluationIds:evals.map(e=>e.id)});

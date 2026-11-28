@@ -1,4 +1,4 @@
-# Canela Recognition Center — Generation 1
+# Canela Recognition Center — Generations 1–2
 
 Private Leadership evaluation and award management for Canela Creamery. No application email fields, placeholder email addresses, email authentication, email recovery or public registration. Candidates do not need accounts. The Firebase configuration is public client configuration, not an administrative credential.
 
@@ -16,7 +16,7 @@ firebase login
 firebase use canela-recognition
 npm --prefix functions install
 npm --prefix functions run check
-firebase deploy --only firestore:rules,functions,hosting --project canela-recognition
+firebase deploy --only firestore:rules,functions --project canela-recognition
 gcloud auth application-default login
 gcloud auth application-default set-quota-project canela-recognition
 powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1
@@ -24,7 +24,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1
 
 The bootstrap is local and privileged; never upload service account credentials or passwords. The Google Cloud account must have permission to administer Firestore. If custom-token signing fails, grant Service Account Token Creator on the actual Functions runtime service account to the runtime service account, not to the public. See https://firebase.google.com/docs/auth/admin/create-custom-tokens#troubleshooting.
 
-Open the Hosting URL displayed by the CLI. Sign in as Executive_Eagle with the password chosen during bootstrap. If GitHub Pages is preferred, configure an Actions workflow to publish only the public directory (not the entire repository); the allowed origin is already configured for silly-cheese.github.io. Firebase Hosting is the simplest supported deployment.
+On GitHub, go to Settings > Pages and choose GitHub Actions as the source. The included workflow publishes only `public/` after a push to main. You can run it manually from Actions > Deploy Canela Pages. The intended website is https://silly-cheese.github.io/Canela-Recognition/. Sign in as Executive_Eagle with the password chosen during bootstrap. No Firebase Hosting deployment is needed.
 
 Recovery: run the same bootstrap script with -Recover using administrative Google Cloud credentials; this resets only the owner password and invalidates existing owner API access.
 
@@ -45,3 +45,7 @@ Recovery: run the same bootstrap script with -Recover using administrative Googl
 All Firestore client access is denied. The callable API checks the current account, role and session version on every authenticated operation. Passwords are salted with scrypt and never returned except a newly generated temporary password. Rate limiting is per normalized username and request IP. A password reset or session revocation invalidates old application sessions; Firebase token refresh itself may remain possible but the API denies access. Owner and account management uses fixed Leadership and Executive roles; granular custom permissions are not yet provided. Dates do not automatically open or close cycles. Usernames and staff classifications are manually verified and not checked against Discord. This is designed for a small community; the state endpoint reads internal collections, so pagination should be introduced before substantial scale.
 
 Before production use, test owner login, first-login password change, denied access with an expired session, Leadership visibility, evaluation edits, selection overrides, winner history and direct Firestore denial using a staging project. Local tests validate rubric totals and password hashing; they do not substitute for emulator or live integration tests.
+
+## Generation 2 refinements
+
+Botanical spring palette; accessible keyboard-enabled candidate search, prior-award warnings, submit-and-evaluate-next, one-click current weekly (Monday–Sunday) and monthly cycles, registry status filters, duplicate cycle protection and a GitHub Pages deployment workflow. Cycle closing is manual. The local browser calendar controls the quick-cycle dates. CI checks source syntax and rubric/password tests; Firebase integration tests are still required.
