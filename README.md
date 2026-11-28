@@ -22,7 +22,7 @@ firebase.cmd deploy --only firestore:rules,functions --project canela-recognitio
 
 The configure-owner script hashes the password locally using scrypt and sends only the salted hash to Firebase Secret Manager. On the first successful Executive_Eagle login, the server atomically creates the protected owner and seeds missing award rubrics. Subsequent logins never use the bootstrap secret to reset an existing owner. Do not rerun the script for routine deployments. No custom token signing, IAM role changes or Google Cloud CLI are needed for application login.
 
-On GitHub, go to Settings > Pages and choose GitHub Actions as the source. The included workflow publishes only `public/` after a push to main. You can run it manually from Actions > Deploy Canela Pages. The intended website is https://silly-cheese.github.io/Canela-Recognition/. Sign in as Executive_Eagle with the password chosen during bootstrap. No Firebase Hosting deployment is needed.
+On GitHub, go to Settings > Pages. Choose Deploy from a branch, select main and /docs, and save. Only the website files in docs/ will be published. The intended website is https://silly-cheese.github.io/Canela-Recognition/. Sign in as Executive_Eagle with the password chosen during bootstrap. No Firebase Hosting deployment or custom Pages workflow is needed.
 
 Emergency recovery (not initial setup): the original scripts/bootstrap.ps1 -Recover remains available using trusted Application Default Credentials, for example a securely managed Firebase Admin SDK service account credential. Recovery resets only the owner password and invalidates existing owner API access. The initial setup secret cannot recover an existing owner.
 
@@ -46,7 +46,7 @@ Before production use, test owner login, first-login password change, denied acc
 
 ## Generation 2 refinements
 
-Botanical spring palette; accessible keyboard-enabled candidate search, prior-award warnings, submit-and-evaluate-next, one-click current weekly (Monday–Sunday) and monthly cycles, registry status filters, duplicate cycle protection and a GitHub Pages deployment workflow. Cycle closing is manual. The local browser calendar controls the quick-cycle dates. CI checks source syntax and rubric/password tests; Firebase integration tests are still required.
+Botanical spring palette; accessible keyboard-enabled candidate search, prior-award warnings, submit-and-evaluate-next, one-click current weekly (Monday–Sunday) and monthly cycles, registry status filters, duplicate cycle protection and GitHub Pages hosting from main /docs. Cycle closing is manual. The local browser calendar controls the quick-cycle dates. CI checks source syntax and rubric/password tests; Firebase integration tests are still required.
 
 ## Login architecture update
 

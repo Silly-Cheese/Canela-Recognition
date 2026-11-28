@@ -14,4 +14,4 @@ jobs:
           node-version: '22'
       - run: npm --prefix functions install
       - run: npm --prefix functions run check
-      - run: node --input-type=module --check < public/app.js
+      - run: node --input-type=module --check < docs/app.js
