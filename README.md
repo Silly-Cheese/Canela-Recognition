@@ -36,7 +36,7 @@ Recovery: run the same bootstrap script with -Recover using administrative Googl
 4. The owner can optionally assign evaluations, waive missing assignments, evaluate independently, override or exclude submitted evaluations and record a direct winner or unawarded outcome with justification.
 5. Results averages submitted, non-excluded reviews. A low score, closed cycle, missing review or no review does not prohibit an owner selection; a reason is required.
 6. Recognition Registry records winners and permits revocation, correction and CSV export. To enter historical winners, create a past-dated cycle, then record an outcome.
-7. Candidate Directory supports username aliases and profile edits. Merging candidates with evaluations or assignments is intentionally blocked in this initial build to prevent corrupting deterministic evaluation IDs.
+7. Candidate Directory supports username aliases and profile edits. Merging candidates preserves evaluation and assignment IDs through migration, updates linked award records, and blocks conflicting duplicate reviews.
 8. Award rubrics can be edited or deactivated; original submitted rubric snapshots are retained. Spotlights are separate cycles, not automatically awarded.
 9. Discord announcements are generated for manual copying; there is no Discord API or bot integration.
 

@@ -21,7 +21,7 @@ const awards=require('./awards.json');
   if(idx.exists&&idx.data().uid!==uid)throw new Error('Username collision.');
   tx.set(ref,{username,position:'Vice President',role:'owner',active:true,hash,mustChange:false,expires:0,version:(doc.data()?.version||0)+1,createdAt:doc.data()?.createdAt||Date.now(),updatedAt:Date.now()});
   tx.set(index,{uid});
-  if(!recover) for(const a of awards) tx.create(db.collection('awards').doc(a.id),a);
+  if(!recover) for(const a of awards) tx.create(db.collection('awards').doc(a.id),{...a,criteria:a.criteria.map(pair=>({__tuple:pair}))});
   tx.create(db.collection('audit').doc(),{action:recover?'owner-recovery':'owner-bootstrap',actor:uid,at:Date.now()});
  });
  if(recover) { try {await getAuth().revokeRefreshTokens(uid);} catch(e){if(e.code!=='auth/user-not-found')throw e;} }

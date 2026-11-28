@@ -11,7 +11,10 @@ const fail=(message,code='invalid-argument')=>{throw new HttpsError(code,message
 const str=(v,max=200)=>{if(typeof v!=='string'||!v.trim()||v.trim().length>max)fail('Invalid or missing text.');return v.trim();};
 const optional=(v,max=2000)=>v==null||v===''?'':str(v,max);
 const doc=(c,id)=>{if(typeof id!=='string'||!(/^[\w-]{1,128}$/).test(id))fail('Invalid record ID.');return db.collection(c).doc(id);};
-const data=(s)=>s.exists?{...s.data(),id:s.id}:null;
+// Firestore does not accept arrays directly nested inside arrays. Encode tuple rows as maps.
+const encode=v=>Array.isArray(v)?v.map(x=>Array.isArray(x)?{__tuple:encode(x)}:encode(x)):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,encode(x)])):v;
+const decode=v=>Array.isArray(v)?v.map(decode):v&&typeof v==='object'?(Array.isArray(v.__tuple)?v.__tuple.map(decode):Object.fromEntries(Object.entries(v).map(([k,x])=>[k,decode(x)]))):v;
+const data=(s)=>s.exists?{...decode(s.data()),id:s.id}:null;
 const rows=(s)=>s.docs.map(data);
 const safeAccount=({hash,...a})=>a;
 const validName=v=>{const n=str(v,64);if(!/^[a-zA-Z0-9_. -]+$/.test(n))fail('Use letters, numbers, spaces, dots, underscores or hyphens.');return n;};
@@ -19,7 +22,7 @@ const roles=['leadership','executive'];
 const classes=['community','employee','new employee','management','executive'];
 const programs=['weekly','monthly','spotlight'];
 const modes=['individual','collaborative','assigned','discretion'];
-const audit=(tx,actor,action,details={})=>tx.create(db.collection('audit').doc(),{actor,action,details,at:Date.now()});
+const audit=(tx,actor,action,details={})=>tx.create(db.collection('audit').doc(),{actor,action,details:encode(details),at:Date.now()});
 async function throttle(req,name){
  const now=Date.now(), ip=req.rawRequest.ip||'unknown';
  const refs=[doc('limits',key('ip:'+ip)),doc('limits',key('name:'+name))];
@@ -84,12 +87,14 @@ exports.api=onCall(opts,async req=>{
   const requireOwner=()=>{if(!owner)fail('Owner permission required.','permission-denied');};
   const get=async(c,id)=>data(await tx.get(doc(c,id)));
   const all=async c=>rows(await tx.get(db.collection(c)));
-  const write=(c,id,v)=>tx.set(doc(c,id),v);
+  const write=(c,id,v)=>tx.set(doc(c,id),encode(v));
   const candidate=async()=>{
    if(d.candidateId){const c=await get('candidates',d.candidateId);if(!c)fail('Candidate not found.');return {c,created:false};}
    const proposed=newCandidate(d), id=key(proposed.normalized);
    const existing=await get('candidates',id);
    if(existing)return {c:existing,created:false};
+   const named=await tx.get(db.collection('candidates').where('normalized','==',proposed.normalized).limit(1));
+   if(!named.empty)return {c:data(named.docs[0]),created:false};
    const alias=await tx.get(db.collection('candidates').where('aliases','array-contains',proposed.normalized).limit(1));
    if(!alias.empty)return {c:data(alias.docs[0]),created:false};
    return {c:{...proposed,id},created:true};
@@ -218,11 +223,22 @@ exports.api=onCall(opts,async req=>{
    const reason=cleanReason(d);
    const lists=await Promise.all(['evaluations','assignments','winners'].map(c=>all(c)));
    const moves=lists.flatMap((list,i)=>list.filter(r=>r.candidateId===source.id).map(r=>({r,collection:['evaluations','assignments','winners'][i]})));
-   if(moves.length>200)fail('Too many records for a single merge.');
+   if(moves.length>180)fail('Too many records for a single merge.');
    // Keep original IDs and snapshots, but prevent double-counting reviews or assignments.
    for(const m of moves)if(m.collection!=='winners'&&lists[m.collection==='evaluations'?0:1].some(x=>x.candidateId===target.id&&x.cycleId===m.r.cycleId&&x.awardId===m.r.awardId&&x.evaluator===m.r.evaluator))fail('Conflicting evaluations or assignments must be resolved before merging.');
-   for(const m of moves)if(m.collection!=='winners')fail('Merge of candidates with evaluation or assignment records requires migration; rename or retain both for now.');
-   for(const m of moves)tx.update(doc(m.collection,m.r.id),{candidateId:target.id});
+   const remapped=new Map();
+   for(const m of moves)if(m.collection==='evaluations')remapped.set(m.r.id,key([m.r.cycleId,m.r.awardId,target.id,m.r.evaluator].join(':')));
+   for(const m of moves){
+    if(m.collection==='winners')continue;
+    const newId=key([m.r.cycleId,m.r.awardId,target.id,m.r.evaluator].join(':'));
+    const {id:oldId,...record}=m.r;
+    tx.create(doc(m.collection,newId),encode({...record,candidateId:target.id}));
+    tx.delete(doc(m.collection,oldId));
+   }
+   for(const w of lists[2]){
+    if(w.candidateId!==source.id&&!(w.evaluationIds||[]).some(id=>remapped.has(id)))continue;
+    tx.update(doc('winners',w.id),{candidateId:w.candidateId===source.id?target.id:w.candidateId,evaluationIds:(w.evaluationIds||[]).map(id=>remapped.get(id)||id)});
+   }
    tx.update(doc('candidates',target.id),{aliases:[...new Set([...(target.aliases||[]),source.normalized,...(source.aliases||[])])].filter(x=>x!==target.normalized)});
    tx.delete(doc('candidates',source.id));audit(tx,uid,action,{source,targetId:target.id,reason});return {};
   }
