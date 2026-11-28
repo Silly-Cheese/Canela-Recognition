@@ -4,11 +4,10 @@ const ownerBootstrapHash=defineSecret('CANELA_OWNER_BOOTSTRAP_HASH');
 const initialAwards=require('./awards.json');
 const {initializeApp}=require('firebase-admin/app');
 const {getFirestore}=require('firebase-admin/firestore');
-const {getAuth}=require('firebase-admin/auth');
 const {key,normalize,validPassword,hashPassword,verify,temporary}=require('./security');
 const crypto=require('node:crypto');
 initializeApp();
-const db=getFirestore(), auth=getAuth();
+const db=getFirestore();
 const opts={region:'us-central1',memory:'512MiB',maxInstances:5,concurrency:4,cors:['https://silly-cheese.github.io','https://canela-recognition.web.app','https://canela-recognition.firebaseapp.com','http://localhost:5000','http://127.0.0.1:5000']};
 const fail=(message,code='invalid-argument')=>{throw new HttpsError(code,message);};
 const str=(v,max=200)=>{if(typeof v!=='string'||!v.trim()||v.trim().length>max)fail('Invalid or missing text.');return v.trim();};
@@ -56,7 +55,27 @@ async function initializeOwnerIfNeeded(password){
   audit(tx,'canela-owner','owner-bootstrap');
  });
 }
-exports.login=onCall({...opts,secrets:[ownerBootstrapHash]},async req=>{
+const sessionLifetimeMs=12*60*60*1000;
+const sessionTokenValid=token=>typeof token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(token);
+async function issueSession(uid,version){
+ const token=crypto.randomBytes(32).toString('base64url');
+ const expiresAt=Date.now()+sessionLifetimeMs;
+ await db.runTransaction(async tx=>{
+  const a=data(await tx.get(doc('accounts',uid)));
+  if(!a?.active||a.mustChange||a.version!==version)fail('Credentials changed. Sign in again.','unauthenticated');
+  tx.create(doc('sessions',key(token)),{uid,version,createdAt:Date.now(),expiresAt,cleanupAt:new Date(expiresAt)});
+ });
+ return {sessionToken:token,expiresAt};
+}
+function withDiagnostics(label,handler){
+ return async req=>{try{return await handler(req);}catch(e){
+  if(e instanceof HttpsError)throw e;
+  // Never log request payloads, passwords, hashes or session tokens.
+  console.error('Canela '+label+' backend failure',{code:String(e.code||'unknown'),type:String(e.name||'Error'),message:String(e.message||'').slice(0,500)});
+  throw new HttpsError('internal','Server error. Check Firebase function logs.');
+ }};
+}
+exports.login=onCall({...opts,secrets:[ownerBootstrapHash]},withDiagnostics('login',async req=>{
  const d=req.data||{}, name=normalize(validName(d.username));
  await throttle(req,name);
  if(name==='executive_eagle')await initializeOwnerIfNeeded(d.password);
@@ -76,7 +95,7 @@ exports.login=onCall({...opts,secrets:[ownerBootstrapHash]},async req=>{
    audit(tx,a.id,'first-password-change');
    return a.version+1;
   });
-  return {token:await auth.createCustomToken(a.id,{sessionVersion:version})};
+  return issueSession(a.id,version);
  }
  if(d.newPassword)fail('Password change not required.');
  await db.runTransaction(async tx=>{
@@ -84,8 +103,8 @@ exports.login=onCall({...opts,secrets:[ownerBootstrapHash]},async req=>{
   if(!latest?.active||latest.version!==a.version||latest.mustChange)fail('Credentials changed. Sign in again.','unauthenticated');
   tx.update(ref,{lastLogin:Date.now()});
  });
- return {token:await auth.createCustomToken(a.id,{sessionVersion:a.version})};
-});
+ return issueSession(a.id,a.version);
+}));
 function eligible(a,c){return a.eligibility==='everyone'||a.eligibility===c.classification||(a.eligibility==='staff'&&c.classification!=='community')||(a.eligibility==='employee'&&c.classification==='new employee')||(a.eligibility==='management'&&c.classification==='executive');}
 function validScores(a,scores){if(!Array.isArray(scores)||scores.length!==a.criteria.length||scores.some((s,i)=>!Number.isInteger(s)||s<0||s>a.criteria[i][1]))fail('Every criterion requires an integer score within its maximum.');return scores.reduce((a,b)=>a+b,0);}
 function cycleKey(c,a){if(!c||!a||c.program!==a.program)fail('Award and cycle do not match.');}
@@ -95,20 +114,25 @@ function newCandidate(d){
  if(!classes.includes(classification))fail('Choose a candidate classification.');
  return {username,normalized:normalize(username),classification,aliases:[],createdAt:Date.now()};
 }
-exports.api=onCall(opts,async req=>{
- if(!req.auth)fail('Sign in required.','unauthenticated');
- const d=req.data||{}, action=d.action, uid=req.auth.uid;
+exports.api=onCall(opts,withDiagnostics('api',async req=>{
+ const d=req.data||{}, action=d.action;
+ if(!sessionTokenValid(d.sessionToken))fail('Sign in required.','unauthenticated');
+ const sessionRef=doc('sessions',key(d.sessionToken));
+ const session=data(await sessionRef.get());
+ if(!session||session.expiresAt<=Date.now())fail('Session expired. Sign in again.','unauthenticated');
+ const uid=session.uid;
  // Reject invalid sessions before expensive password operations; transaction rechecks authorization.
  const initial=data(await doc('accounts',uid).get());
- if(!initial?.active||initial.mustChange||req.auth.token.sessionVersion!==initial.version)fail('Session expired. Sign in again.','unauthenticated');
+ if(!initial?.active||initial.mustChange||session.version!==initial.version)fail('Session expired. Sign in again.','unauthenticated');
  if(['createAccount','resetAccount'].includes(action)&&initial.role!=='owner')fail('Owner permission required.','permission-denied');
  // Precompute expensive hashes outside Firestore transactions.
  let generated, hash;
  if(action==='createAccount'||action==='resetAccount'){generated=temporary();hash=await hashPassword(generated);}
  if(action==='changePassword'){if(!validPassword(d.newPassword)||d.newPassword===d.password)fail('Choose a different password, 12–128 characters.');hash=await hashPassword(d.newPassword);}
  return db.runTransaction(async tx=>{
-  const me=data(await tx.get(doc('accounts',uid)));
-  if(!me?.active||me.mustChange||req.auth.token.sessionVersion!==me.version)fail('Session expired. Sign in again.','unauthenticated');
+  const [me,live]=await Promise.all([tx.get(doc('accounts',uid)).then(data),tx.get(sessionRef).then(data)]);
+  if(!live||live.uid!==uid||live.expiresAt<=Date.now()||!me?.active||me.mustChange||live.version!==me.version)fail('Session expired. Sign in again.','unauthenticated');
+  if(action==='logout'){tx.delete(sessionRef);return {};}
   const owner=me.role==='owner', executive=owner||me.role==='executive';
   const requireOwner=()=>{if(!owner)fail('Owner permission required.','permission-denied');};
   const get=async(c,id)=>data(await tx.get(doc(c,id)));
@@ -292,4 +316,4 @@ exports.api=onCall(opts,async req=>{
   }
   fail('Unknown action.');
  });
-});
+}));

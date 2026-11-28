@@ -4,7 +4,7 @@ Private Leadership evaluation and award management for Canela Creamery. No appli
 
 ## Deploy
 
-Install Node.js 22 and Firebase CLI. Google Cloud CLI is not required for initial setup. Enable Blaze billing, initialize Cloud Firestore in production mode, open Firebase Authentication and Get started if prompted. Do not enable any sign-in providers. Firebase custom tokens do not require a sign-in provider toggle.
+Install Node.js 22 and Firebase CLI. Google Cloud CLI is not required for initial setup. Enable Blaze billing, initialize Cloud Firestore in production mode, leave Firebase Authentication providers disabled; the app uses its own server-managed sessions and does not need Firebase Authentication.
 
 From PowerShell:
 
@@ -20,7 +20,7 @@ powershell.exe -ExecutionPolicy Bypass -File .\scripts\configure-owner.ps1
 firebase.cmd deploy --only firestore:rules,functions --project canela-recognition
 ```
 
-The configure-owner script hashes the password locally using scrypt and sends only the salted hash to Firebase Secret Manager. On the first successful Executive_Eagle login, the server atomically creates the protected owner and seeds missing award rubrics. Subsequent logins never use the bootstrap secret to reset an existing owner. Do not rerun the script for routine deployments. If Firebase custom-token signing fails due to iam.serviceAccounts.signBlob, grant Service Account Token Creator to the login function's runtime service account on itself via IAM in the console. This platform permission may still be required; no Google Cloud CLI is necessary. See https://firebase.google.com/docs/auth/admin/create-custom-tokens#troubleshooting.
+The configure-owner script hashes the password locally using scrypt and sends only the salted hash to Firebase Secret Manager. On the first successful Executive_Eagle login, the server atomically creates the protected owner and seeds missing award rubrics. Subsequent logins never use the bootstrap secret to reset an existing owner. Do not rerun the script for routine deployments. No custom token signing, IAM role changes or Google Cloud CLI are needed for application login.
 
 On GitHub, go to Settings > Pages and choose GitHub Actions as the source. The included workflow publishes only `public/` after a push to main. You can run it manually from Actions > Deploy Canela Pages. The intended website is https://silly-cheese.github.io/Canela-Recognition/. Sign in as Executive_Eagle with the password chosen during bootstrap. No Firebase Hosting deployment is needed.
 
@@ -29,7 +29,7 @@ Emergency recovery (not initial setup): the original scripts/bootstrap.ps1 -Reco
 ## Using the center
 
 1. Create a weekly, monthly or spotlight cycle from Recognition cycles. Cycle dates and mode are manually controlled; individual mode is the default. Individual and discretion modes restrict evaluations to the owner, collaborative allows leadership submissions, and assigned requires a matching assignment for non-owner submissions.
-2. Create Leadership or Executive accounts if desired. Privately provide the generated temporary password; it expires in 72 hours. The first password change is mandatory and no usable Firebase token is issued before it succeeds.
+2. Create Leadership or Executive accounts if desired. Privately provide the generated temporary password; it expires in 72 hours. The first password change is mandatory and no usable application session is issued before it succeeds.
 3. Open New evaluation, choose a cycle and award, enter a candidate username or select a previous match, complete the rubric and submit or save a draft.
 4. The owner can optionally assign evaluations, waive missing assignments, submit replacement evaluations in their own name, evaluate independently, override or exclude submitted evaluations and record a direct winner or unawarded outcome with justification.
 5. Results averages submitted, non-excluded reviews. A low score, closed cycle, missing review or no review does not prohibit an owner selection; a reason is required.
@@ -40,10 +40,14 @@ Emergency recovery (not initial setup): the original scripts/bootstrap.ps1 -Reco
 
 ## Security and limitations
 
-All Firestore client access is denied. The callable API checks the current account, role and session version on every authenticated operation. Passwords are salted with scrypt and never returned except a newly generated temporary password. Rate limiting is per normalized username and request IP. A password reset or session revocation invalidates old application sessions; Firebase token refresh itself may remain possible but the API denies access. Owner and account management uses fixed Leadership and Executive roles; granular custom permissions are not yet provided. Dates do not automatically open or close cycles. Usernames and staff classifications are manually verified and not checked against Discord. This is designed for a small community; the state endpoint reads internal collections, so pagination should be introduced before substantial scale.
+All Firestore client access is denied. The callable API checks the current account, role, hashed opaque session, session expiry and account version on every authenticated operation. Session tokens are random 256-bit values, stored only as hashes in Firestore, expire in 12 hours and are kept in browser session storage rather than persistent local storage. Logout deletes the server session. Passwords are salted with scrypt and never returned except a newly generated temporary password. Rate limiting is per normalized username and request IP. A password reset or session revocation invalidates old application sessions. Expired session documents can be cleaned up with a Firestore TTL policy on sessions.cleanupAt (optional). Owner and account management uses fixed Leadership and Executive roles; granular custom permissions are not yet provided. Dates do not automatically open or close cycles. Usernames and staff classifications are manually verified and not checked against Discord. This is designed for a small community; the state endpoint reads internal collections, so pagination should be introduced before substantial scale.
 
 Before production use, test owner login, first-login password change, denied access with an expired session, Leadership visibility, evaluation edits, selection overrides, winner history and direct Firestore denial using a staging project. Local tests validate rubric totals and password hashing; they do not substitute for emulator or live integration tests.
 
 ## Generation 2 refinements
 
 Botanical spring palette; accessible keyboard-enabled candidate search, prior-award warnings, submit-and-evaluate-next, one-click current weekly (Monday–Sunday) and monthly cycles, registry status filters, duplicate cycle protection and a GitHub Pages deployment workflow. Cycle closing is manual. The local browser calendar controls the quick-cycle dates. CI checks source syntax and rubric/password tests; Firebase integration tests are still required.
+
+## Login architecture update
+
+Firebase custom authentication tokens have been removed from the live login and API paths. No service-account signing permissions are needed. Existing owner/password and recognition records are retained. If already initialized, do not run configure-owner again; deploy functions and publish the updated GitHub Pages frontend together. Emergency owner recovery remains a separate privileged procedure. The application uses Firestore-backed opaque sessions and direct client access to Firestore remains denied. GitHub Pages repositories share an origin, so use a dedicated custom domain if other projects on the same origin are not trusted.
