@@ -4,29 +4,27 @@ Private Leadership evaluation and award management for Canela Creamery. No appli
 
 ## Deploy
 
-Install Node.js 22, Firebase CLI and Google Cloud CLI. Enable Blaze billing, initialize Cloud Firestore in production mode, open Firebase Authentication and Get started if prompted. Do not enable any sign-in providers. Firebase custom tokens do not require a sign-in provider toggle.
+Install Node.js 22 and Firebase CLI. Google Cloud CLI is not required for initial setup. Enable Blaze billing, initialize Cloud Firestore in production mode, open Firebase Authentication and Get started if prompted. Do not enable any sign-in providers. Firebase custom tokens do not require a sign-in provider toggle.
 
 From PowerShell:
 
 ```powershell
 git clone https://github.com/Silly-Cheese/Canela-Recognition.git
 cd Canela-Recognition
-npm install -g firebase-tools
-firebase login
-firebase use canela-recognition
-npm --prefix functions install
-npm --prefix functions run check
-firebase deploy --only firestore:rules,functions --project canela-recognition
-gcloud auth application-default login
-gcloud auth application-default set-quota-project canela-recognition
-powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1
+npm.cmd install -g firebase-tools
+firebase.cmd login
+firebase.cmd use canela-recognition
+npm.cmd --prefix functions install
+npm.cmd --prefix functions run check
+powershell.exe -ExecutionPolicy Bypass -File .\scripts\configure-owner.ps1
+firebase.cmd deploy --only firestore:rules,functions --project canela-recognition
 ```
 
-The bootstrap is local and privileged; never upload service account credentials or passwords. The Google Cloud account must have permission to administer Firestore. If custom-token signing fails, grant Service Account Token Creator on the actual Functions runtime service account to the runtime service account, not to the public. See https://firebase.google.com/docs/auth/admin/create-custom-tokens#troubleshooting.
+The configure-owner script hashes the password locally using scrypt and sends only the salted hash to Firebase Secret Manager. On the first successful Executive_Eagle login, the server atomically creates the protected owner and seeds missing award rubrics. Subsequent logins never use the bootstrap secret to reset an existing owner. Do not rerun the script for routine deployments. If Firebase custom-token signing fails due to iam.serviceAccounts.signBlob, grant Service Account Token Creator to the login function's runtime service account on itself via IAM in the console. This platform permission may still be required; no Google Cloud CLI is necessary. See https://firebase.google.com/docs/auth/admin/create-custom-tokens#troubleshooting.
 
 On GitHub, go to Settings > Pages and choose GitHub Actions as the source. The included workflow publishes only `public/` after a push to main. You can run it manually from Actions > Deploy Canela Pages. The intended website is https://silly-cheese.github.io/Canela-Recognition/. Sign in as Executive_Eagle with the password chosen during bootstrap. No Firebase Hosting deployment is needed.
 
-Recovery: run the same bootstrap script with -Recover using administrative Google Cloud credentials; this resets only the owner password and invalidates existing owner API access.
+Emergency recovery (not initial setup): the original scripts/bootstrap.ps1 -Recover remains available using trusted Application Default Credentials, for example a securely managed Firebase Admin SDK service account credential. Recovery resets only the owner password and invalidates existing owner API access. The initial setup secret cannot recover an existing owner.
 
 ## Using the center
 

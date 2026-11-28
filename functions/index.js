@@ -1,4 +1,7 @@
 const {onCall,HttpsError}=require('firebase-functions/v2/https');
+const {defineSecret}=require('firebase-functions/params');
+const ownerBootstrapHash=defineSecret('CANELA_OWNER_BOOTSTRAP_HASH');
+const initialAwards=require('./awards.json');
 const {initializeApp}=require('firebase-admin/app');
 const {getFirestore}=require('firebase-admin/firestore');
 const {getAuth}=require('firebase-admin/auth');
@@ -35,9 +38,28 @@ async function throttle(req,name){
  });
  if(!allowed)fail('Too many attempts. Try again in ten minutes.','resource-exhausted');
 }
-exports.login=onCall(opts,async req=>{
+async function initializeOwnerIfNeeded(password){
+ const ref=doc('accounts','canela-owner'), index=doc('usernames',key('executive_eagle'));
+ // Once initialized, the bootstrap secret can never reset the owner.
+ if((await ref.get()).exists)return;
+ const stored=ownerBootstrapHash.value().trim();
+ if(!/^[a-f0-9]{48}:[a-f0-9]{128}$/.test(stored)||!await verify(password,stored))return;
+ await db.runTransaction(async tx=>{
+  const [owner,idx]=await Promise.all([tx.get(ref),tx.get(index)]);
+  if(owner.exists)return;
+  if(idx.exists)fail('Owner username already reserved. Contact the project administrator.','failed-precondition');
+  const awardDocs=await Promise.all(initialAwards.map(a=>tx.get(doc('awards',a.id))));
+  const now=Date.now();
+  tx.create(ref,{username:'Executive_Eagle',position:'Vice President',role:'owner',active:true,hash:stored,mustChange:false,expires:0,version:1,createdAt:now,updatedAt:now});
+  tx.create(index,{uid:'canela-owner'});
+  initialAwards.forEach((a,i)=>{if(!awardDocs[i].exists)tx.create(doc('awards',a.id),encode(a));});
+  audit(tx,'canela-owner','owner-bootstrap');
+ });
+}
+exports.login=onCall({...opts,secrets:[ownerBootstrapHash]},async req=>{
  const d=req.data||{}, name=normalize(validName(d.username));
  await throttle(req,name);
+ if(name==='executive_eagle')await initializeOwnerIfNeeded(d.password);
  const idx=await doc('usernames',key(name)).get();
  const ref=idx.exists?doc('accounts',idx.data().uid):null;
  const a=ref?data(await ref.get()):null;
