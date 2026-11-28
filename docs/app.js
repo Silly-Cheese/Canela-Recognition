@@ -1,4 +1,4 @@
-import {milestoneDescription,milestoneMessageText} from './milestone-message.js?v=11';
+import {milestoneDescription,milestoneMessageText} from './milestone-message.js?v=12';
 import {interactionTypes,allianceStatuses,allianceMilestones,allianceEligible,allianceCount} from './alliances.js?v=10';
 import {defaultMilestones,defaultTemplate,metricLabels,activeWin,participatedStatus,within,shiftDay,localDay,periods,metricCount,recommendations,renderTemplate} from './intelligence.js?v=8';
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';

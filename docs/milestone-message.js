@@ -15,6 +15,6 @@ function milestoneDescription(record){
 }
 function milestoneMessageText(record,recipient){
  const organization=record.subjectType==='alliance';
- return '# 🍦 | Milestone Recognition\n\nCongratulations to **'+recipient+'** on achieving **'+record.name+'**!\n\n'+milestoneDescription(record)+'\n\n'+(organization?'Thank you for being part of our journey and for helping strengthen the connection between our communities. We look forward to continued collaboration!':'Thank you for your dedication and for being a valued part of Canela. We look forward to celebrating your continued growth and contributions!')+'\n\n*Every scoop makes a difference.*';
+ return '# 🍦 | Milestone Recognition\n\nCongratulations to **'+recipient+'** on achieving **'+record.name+'**!\n\n'+milestoneDescription(record)+'\n\n'+(organization?'Thank you for being part of our journey and for helping strengthen the connection between our communities. We look forward to continued collaboration!':'Thank you for your dedication and for being a valued part of Canela. We look forward to celebrating your continued growth and contributions!')+'\n\n*Every scoop makes a difference.*\n\n-# This is not an automated message, these milestones are as of **Nov. 27, 2026**. Milestones are awarded when they can be looked through and a message can be sent. :heart:';
 }
 export {milestoneDescription,milestoneMessageText};
