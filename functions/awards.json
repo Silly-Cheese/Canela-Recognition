@@ -1,0 +1,368 @@
+[
+  {
+    "id": "signature",
+    "program": "weekly",
+    "name": "The Signature Scoop",
+    "eligibility": "employee",
+    "threshold": 80,
+    "criteria": [
+      [
+        "Activity and attendance",
+        20
+      ],
+      [
+        "Customer service",
+        25
+      ],
+      [
+        "Professionalism",
+        20
+      ],
+      [
+        "Execution of duties",
+        15
+      ],
+      [
+        "Teamwork",
+        10
+      ],
+      [
+        "Initiative",
+        10
+      ]
+    ],
+    "active": true
+  },
+  {
+    "id": "fresh",
+    "program": "weekly",
+    "name": "The Fresh Scoop",
+    "eligibility": "new employee",
+    "threshold": 80,
+    "criteria": [
+      [
+        "Willingness to learn",
+        20
+      ],
+      [
+        "Improvement",
+        25
+      ],
+      [
+        "Enthusiasm",
+        15
+      ],
+      [
+        "Professionalism",
+        15
+      ],
+      [
+        "Responsiveness to feedback",
+        15
+      ],
+      [
+        "Future potential",
+        10
+      ]
+    ],
+    "active": true
+  },
+  {
+    "id": "standard",
+    "program": "weekly",
+    "name": "The Golden Standard",
+    "eligibility": "management",
+    "threshold": 80,
+    "criteria": [
+      [
+        "Leadership effectiveness",
+        25
+      ],
+      [
+        "Management activity",
+        15
+      ],
+      [
+        "Employee development",
+        20
+      ],
+      [
+        "Professionalism",
+        15
+      ],
+      [
+        "Problem-solving",
+        15
+      ],
+      [
+        "Communication",
+        10
+      ]
+    ],
+    "active": true
+  },
+  {
+    "id": "cherry",
+    "program": "weekly",
+    "name": "The Cherry on Top",
+    "eligibility": "community",
+    "threshold": 80,
+    "criteria": [
+      [
+        "Community engagement",
+        25
+      ],
+      [
+        "Kindness",
+        20
+      ],
+      [
+        "Event participation",
+        15
+      ],
+      [
+        "Support of Canela",
+        15
+      ],
+      [
+        "Welcoming members",
+        15
+      ],
+      [
+        "Positive influence",
+        10
+      ]
+    ],
+    "active": true
+  },
+  {
+    "id": "heart",
+    "program": "weekly",
+    "name": "The Heart of Canela",
+    "eligibility": "everyone",
+    "threshold": 80,
+    "criteria": [
+      [
+        "Character and integrity",
+        25
+      ],
+      [
+        "Kindness and compassion",
+        25
+      ],
+      [
+        "Positive impact",
+        20
+      ],
+      [
+        "Selflessness",
+        15
+      ],
+      [
+        "Representation of values",
+        15
+      ]
+    ],
+    "active": true
+  },
+  {
+    "id": "platinum",
+    "program": "monthly",
+    "name": "The Platinum Scoop",
+    "eligibility": "employee",
+    "threshold": 90,
+    "criteria": [
+      [
+        "Consistency",
+        25
+      ],
+      [
+        "Activity and reliability",
+        15
+      ],
+      [
+        "Customer service",
+        20
+      ],
+      [
+        "Professionalism",
+        15
+      ],
+      [
+        "Additional contributions",
+        15
+      ],
+      [
+        "Personal development",
+        10
+      ]
+    ],
+    "active": true
+  },
+  {
+    "id": "leadership",
+    "program": "monthly",
+    "name": "The Crown of Leadership",
+    "eligibility": "management",
+    "threshold": 90,
+    "criteria": [
+      [
+        "Leadership effectiveness",
+        20
+      ],
+      [
+        "Accomplishments",
+        20
+      ],
+      [
+        "Mentorship",
+        20
+      ],
+      [
+        "Reliability",
+        15
+      ],
+      [
+        "Innovation",
+        10
+      ],
+      [
+        "Accountability",
+        10
+      ],
+      [
+        "Collaboration",
+        5
+      ]
+    ],
+    "active": true
+  },
+  {
+    "id": "ambassador",
+    "program": "monthly",
+    "name": "The Canela Ambassador",
+    "eligibility": "community",
+    "threshold": 90,
+    "criteria": [
+      [
+        "Community engagement",
+        20
+      ],
+      [
+        "Contributions",
+        25
+      ],
+      [
+        "Representation",
+        15
+      ],
+      [
+        "Event participation",
+        15
+      ],
+      [
+        "Inclusivity",
+        15
+      ],
+      [
+        "Community growth",
+        10
+      ]
+    ],
+    "active": true
+  },
+  {
+    "id": "distinction",
+    "program": "monthly",
+    "name": "The Crown of Distinction",
+    "eligibility": "everyone",
+    "threshold": 95,
+    "criteria": [
+      [
+        "Extraordinary contributions",
+        25
+      ],
+      [
+        "Lasting impact",
+        25
+      ],
+      [
+        "Integrity",
+        15
+      ],
+      [
+        "Dedication",
+        15
+      ],
+      [
+        "Canela values",
+        10
+      ],
+      [
+        "Inspirational influence",
+        10
+      ]
+    ],
+    "active": true
+  },
+  {
+    "id": "counter",
+    "program": "spotlight",
+    "name": "Behind the Counter",
+    "eligibility": "staff",
+    "threshold": 75,
+    "criteria": [
+      [
+        "Personal story",
+        25
+      ],
+      [
+        "Contributions",
+        25
+      ],
+      [
+        "Growth",
+        20
+      ],
+      [
+        "Positive influence",
+        15
+      ],
+      [
+        "Inspirational qualities",
+        15
+      ]
+    ],
+    "active": true
+  },
+  {
+    "id": "faces",
+    "program": "spotlight",
+    "name": "Faces of Canela",
+    "eligibility": "community",
+    "threshold": 75,
+    "criteria": [
+      [
+        "Personal story",
+        25
+      ],
+      [
+        "Community involvement",
+        20
+      ],
+      [
+        "Positive interactions",
+        20
+      ],
+      [
+        "Contributions",
+        20
+      ],
+      [
+        "Representation of values",
+        15
+      ]
+    ],
+    "active": true
+  }
+]

@@ -1,0 +1,273 @@
+const {onCall,HttpsError}=require('firebase-functions/v2/https');
+const {initializeApp}=require('firebase-admin/app');
+const {getFirestore}=require('firebase-admin/firestore');
+const {getAuth}=require('firebase-admin/auth');
+const {key,normalize,validPassword,hashPassword,verify,temporary}=require('./security');
+const crypto=require('node:crypto');
+initializeApp();
+const db=getFirestore(), auth=getAuth();
+const opts={region:'us-central1',memory:'512MiB',maxInstances:5,concurrency:4,cors:['https://silly-cheese.github.io','https://canela-recognition.web.app','https://canela-recognition.firebaseapp.com','http://localhost:5000','http://127.0.0.1:5000']};
+const fail=(message,code='invalid-argument')=>{throw new HttpsError(code,message);};
+const str=(v,max=200)=>{if(typeof v!=='string'||!v.trim()||v.trim().length>max)fail('Invalid or missing text.');return v.trim();};
+const optional=(v,max=2000)=>v==null||v===''?'':str(v,max);
+const doc=(c,id)=>{if(typeof id!=='string'||!(/^[\w-]{1,128}$/).test(id))fail('Invalid record ID.');return db.collection(c).doc(id);};
+// Firestore does not accept arrays directly nested inside arrays. Encode tuple rows as maps.
+const encode=v=>Array.isArray(v)?v.map(x=>Array.isArray(x)?{__tuple:encode(x)}:encode(x)):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).map(([k,x])=>[k,encode(x)])):v;
+const decode=v=>Array.isArray(v)?v.map(decode):v&&typeof v==='object'?(Array.isArray(v.__tuple)?v.__tuple.map(decode):Object.fromEntries(Object.entries(v).map(([k,x])=>[k,decode(x)]))):v;
+const data=(s)=>s.exists?{...decode(s.data()),id:s.id}:null;
+const rows=(s)=>s.docs.map(data);
+const safeAccount=({hash,...a})=>a;
+const validName=v=>{const n=str(v,64);if(!/^[a-zA-Z0-9_. -]+$/.test(n))fail('Use letters, numbers, spaces, dots, underscores or hyphens.');return n;};
+const roles=['leadership','executive'];
+const classes=['community','employee','new employee','management','executive'];
+const programs=['weekly','monthly','spotlight'];
+const modes=['individual','collaborative','assigned','discretion'];
+const audit=(tx,actor,action,details={})=>tx.create(db.collection('audit').doc(),{actor,action,details:encode(details),at:Date.now()});
+async function throttle(req,name){
+ const now=Date.now(), ip=req.rawRequest.ip||'unknown';
+ const refs=[doc('limits',key('ip:'+ip)),doc('limits',key('name:'+name))];
+ const allowed=await db.runTransaction(async tx=>{
+  const ss=await Promise.all(refs.map(r=>tx.get(r)));
+  const counts=ss.map(s=>s.exists&&now-s.data().start<600000?s.data():{start:now,count:0});
+  if(counts[0].count>=40||counts[1].count>=8)return false;
+  refs.forEach((r,i)=>tx.set(r,{start:counts[i].start,count:counts[i].count+1,expiresAt:new Date(now+86400000)}));
+  return true;
+ });
+ if(!allowed)fail('Too many attempts. Try again in ten minutes.','resource-exhausted');
+}
+exports.login=onCall(opts,async req=>{
+ const d=req.data||{}, name=normalize(validName(d.username));
+ await throttle(req,name);
+ const idx=await doc('usernames',key(name)).get();
+ const ref=idx.exists?doc('accounts',idx.data().uid):null;
+ const a=ref?data(await ref.get()):null;
+ const ok=await verify(d.password,a?.hash);
+ if(!ok||!a?.active||(a.mustChange&&a.expires<Date.now()))fail('Invalid credentials or account unavailable.','unauthenticated');
+ if(a.mustChange){
+  if(!d.newPassword)return {mustChange:true};
+  if(!validPassword(d.newPassword)||d.newPassword===d.password)fail('Choose a different password with 12–128 characters.');
+  const hash=await hashPassword(d.newPassword);
+  const version=await db.runTransaction(async tx=>{
+   const latest=data(await tx.get(ref));
+   if(!latest?.active||!latest.mustChange||latest.version!==a.version||latest.expires<Date.now())fail('Credentials changed. Sign in again.','unauthenticated');
+   tx.update(ref,{hash,mustChange:false,expires:0,version:a.version+1,lastLogin:Date.now()});
+   audit(tx,a.id,'first-password-change');
+   return a.version+1;
+  });
+  return {token:await auth.createCustomToken(a.id,{sessionVersion:version})};
+ }
+ if(d.newPassword)fail('Password change not required.');
+ await db.runTransaction(async tx=>{
+  const latest=data(await tx.get(ref));
+  if(!latest?.active||latest.version!==a.version||latest.mustChange)fail('Credentials changed. Sign in again.','unauthenticated');
+  tx.update(ref,{lastLogin:Date.now()});
+ });
+ return {token:await auth.createCustomToken(a.id,{sessionVersion:a.version})};
+});
+function eligible(a,c){return a.eligibility==='everyone'||a.eligibility===c.classification||(a.eligibility==='staff'&&c.classification!=='community')||(a.eligibility==='employee'&&c.classification==='new employee')||(a.eligibility==='management'&&c.classification==='executive');}
+function validScores(a,scores){if(!Array.isArray(scores)||scores.length!==a.criteria.length||scores.some((s,i)=>!Number.isInteger(s)||s<0||s>a.criteria[i][1]))fail('Every criterion requires an integer score within its maximum.');return scores.reduce((a,b)=>a+b,0);}
+function cycleKey(c,a){if(!c||!a||c.program!==a.program)fail('Award and cycle do not match.');}
+const cleanReason=d=>str(d.reason,2000);
+function newCandidate(d){
+ const username=str(d.username,80),classification=d.classification;
+ if(!classes.includes(classification))fail('Choose a candidate classification.');
+ return {username,normalized:normalize(username),classification,aliases:[],createdAt:Date.now()};
+}
+exports.api=onCall(opts,async req=>{
+ if(!req.auth)fail('Sign in required.','unauthenticated');
+ const d=req.data||{}, action=d.action, uid=req.auth.uid;
+ // Reject invalid sessions before expensive password operations; transaction rechecks authorization.
+ const initial=data(await doc('accounts',uid).get());
+ if(!initial?.active||initial.mustChange||req.auth.token.sessionVersion!==initial.version)fail('Session expired. Sign in again.','unauthenticated');
+ if(['createAccount','resetAccount'].includes(action)&&initial.role!=='owner')fail('Owner permission required.','permission-denied');
+ // Precompute expensive hashes outside Firestore transactions.
+ let generated, hash;
+ if(action==='createAccount'||action==='resetAccount'){generated=temporary();hash=await hashPassword(generated);}
+ if(action==='changePassword'){if(!validPassword(d.newPassword)||d.newPassword===d.password)fail('Choose a different password, 12–128 characters.');hash=await hashPassword(d.newPassword);}
+ return db.runTransaction(async tx=>{
+  const me=data(await tx.get(doc('accounts',uid)));
+  if(!me?.active||me.mustChange||req.auth.token.sessionVersion!==me.version)fail('Session expired. Sign in again.','unauthenticated');
+  const owner=me.role==='owner', executive=owner||me.role==='executive';
+  const requireOwner=()=>{if(!owner)fail('Owner permission required.','permission-denied');};
+  const get=async(c,id)=>data(await tx.get(doc(c,id)));
+  const all=async c=>rows(await tx.get(db.collection(c)));
+  const write=(c,id,v)=>tx.set(doc(c,id),encode(v));
+  const candidate=async()=>{
+   if(d.candidateId){const c=await get('candidates',d.candidateId);if(!c)fail('Candidate not found.');return {c,created:false};}
+   const proposed=newCandidate(d), id=key(proposed.normalized);
+   const existing=await get('candidates',id);
+   if(existing&&(existing.normalized===proposed.normalized||existing.aliases?.includes(proposed.normalized)))return {c:existing,created:false};
+   const named=await tx.get(db.collection('candidates').where('normalized','==',proposed.normalized).limit(1));
+   if(!named.empty)return {c:data(named.docs[0]),created:false};
+   const alias=await tx.get(db.collection('candidates').where('aliases','array-contains',proposed.normalized).limit(1));
+   if(!alias.empty)return {c:data(alias.docs[0]),created:false};
+   return {c:{...proposed,id:existing?crypto.randomUUID():id},created:true};
+  };
+  const persistCandidate=({c,created})=>{if(created)tx.create(doc('candidates',c.id),c);};
+  const now=Date.now();
+  if(action==='state'){
+   const [awards,cycles,candidates,evaluations,assignments,winners]=await Promise.all(['awards','cycles','candidates','evaluations','assignments','winners'].map(all));
+   const accounts=owner?(await all('accounts')).map(safeAccount):[];
+   const history=owner?rows(await tx.get(db.collection('audit').orderBy('at','desc').limit(200))):[];
+   return {me:safeAccount(me),awards,cycles,candidates,evaluations:executive?evaluations:evaluations.filter(e=>e.evaluator===uid),assignments:executive?assignments:assignments.filter(a=>a.evaluator===uid),winners:executive?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})),accounts,history};
+  }
+  if(action==='changePassword'){
+   if(!await verify(d.password,me.hash))fail('Current password incorrect.');
+   tx.update(doc('accounts',uid),{hash,version:me.version+1});audit(tx,uid,action);return {};
+  }
+  if(action==='createAccount'){
+   requireOwner();const username=validName(d.username), index=doc('usernames',key(normalize(username)));
+   if((await tx.get(index)).exists)fail('Username already exists.');
+   if(!roles.includes(d.role))fail('Invalid role.');
+   const id=crypto.randomUUID();
+   tx.create(doc('accounts',id),{username,position:optional(d.position,100),role:d.role,hash,version:1,active:true,mustChange:true,expires:now+72*3600000,createdAt:now});
+   tx.create(index,{uid:id});audit(tx,uid,action,{target:id,username});
+   return {username,temporaryPassword:generated};
+  }
+  if(['resetAccount','setAccount','revokeSessions','renameAccount'].includes(action)){
+   requireOwner();const a=await get('accounts',d.id);
+   if(!a||a.role==='owner')fail('The owner account is protected.');
+   if(action==='resetAccount'){tx.update(doc('accounts',a.id),{hash,mustChange:true,expires:now+72*3600000,version:a.version+1});audit(tx,uid,action,{target:a.id});return {username:a.username,temporaryPassword:generated};}
+   if(action==='renameAccount'){
+    const username=validName(d.username),old=key(normalize(a.username)),next=key(normalize(username));
+    if(old!==next){if((await tx.get(doc('usernames',next))).exists)fail('Username already exists.');tx.delete(doc('usernames',old));tx.create(doc('usernames',next),{uid:a.id});}
+    tx.update(doc('accounts',a.id),{username,version:a.version+1});
+   }else if(action==='setAccount'){
+    if(!roles.includes(d.role)||typeof d.active!=='boolean')fail('Invalid role or status.');
+    tx.update(doc('accounts',a.id),{role:d.role,active:d.active,position:optional(d.position,100),version:a.version+1});
+   }else tx.update(doc('accounts',a.id),{version:a.version+1});
+   audit(tx,uid,action,{target:a.id});return {};
+  }
+  if(action==='quickCycle'){
+   requireOwner();
+   if(!['weekly','monthly'].includes(d.program)||!/^\d{4}-\d{2}-\d{2}$/.test(d.start)||!/^\d{4}-\d{2}-\d{2}$/.test(d.end)||d.start>d.end||!Number.isFinite(Date.parse(d.start))||!Number.isFinite(Date.parse(d.end)))fail('Invalid period.');
+   const list=await all('cycles'), existing=list.find(c=>c.program===d.program&&c.start===d.start&&c.end===d.end);
+   if(existing)return {id:existing.id,existing:true};
+   const id=key([d.program,d.start,d.end].join(':'));
+   tx.create(doc('cycles',id),{program:d.program,name:str(d.name,100),mode:'individual',start:d.start,end:d.end,closed:false,createdAt:now});
+   audit(tx,uid,action,{id});return {id};
+  }
+  if(action==='saveCycle'){
+   requireOwner();
+   if(!programs.includes(d.program)||!modes.includes(d.mode)||!/^\d{4}-\d{2}-\d{2}$/.test(d.start)||!/^\d{4}-\d{2}-\d{2}$/.test(d.end)||d.start>d.end||!Number.isFinite(Date.parse(d.start))||!Number.isFinite(Date.parse(d.end)))fail('Invalid cycle dates or mode.');
+   const id=d.id||crypto.randomUUID(), old=d.id?await get('cycles',id):null;
+   const existing=await all('cycles');if(existing.some(x=>x.id!==id&&x.program===d.program&&x.start===d.start&&x.end===d.end))fail('A cycle for this program and date range already exists.');
+   if(old&&old.program!==d.program)fail('Cycle program cannot be changed.');
+   write('cycles',id,{program:d.program,name:str(d.name,100),mode:d.mode,start:d.start,end:d.end,closed:old?.closed||false,createdAt:old?.createdAt||now});
+   audit(tx,uid,action,{id});return {id};
+  }
+  if(action==='closeCycle'){
+   requireOwner();const c=await get('cycles',d.id);if(!c)fail('Cycle not found.');
+   const reason=cleanReason(d);
+   tx.update(doc('cycles',c.id),{closed:!c.closed});audit(tx,uid,action,{id:c.id,closed:!c.closed,reason});return {};
+  }
+  if(action==='saveAward'){
+   requireOwner();const a=d.award;
+   if(!a||!programs.includes(a.program)||![...classes,'staff','everyone'].includes(a.eligibility)||!Number.isInteger(a.threshold)||a.threshold<0||a.threshold>100||!Array.isArray(a.criteria)||!a.criteria.length||a.criteria.length>20)fail('Invalid award.');
+   const criteria=a.criteria.map(c=>[str(c[0],100),c[1]]);
+   if(criteria.some(c=>!Number.isInteger(c[1])||c[1]<1)||criteria.reduce((s,c)=>s+c[1],0)!==100)fail('Criterion weights must total 100.');
+   const id=a.id||crypto.randomUUID(),old=a.id?await get('awards',id):null;
+   if(old&&old.program!==a.program)fail('Existing award program cannot be changed.');
+   write('awards',id,{id,name:str(a.name,100),program:a.program,eligibility:a.eligibility,threshold:a.threshold,criteria,active:a.active!==false});audit(tx,uid,action,{id});return {};
+  }
+  if(action==='saveEvaluation'){
+   const [a,cycle,old]=await Promise.all([get('awards',d.awardId),get('cycles',d.cycleId),d.id?get('evaluations',d.id):null]);cycleKey(cycle,a);
+   if(cycle.closed||!a.active)fail('Cycle or award is closed.');
+   if(!owner&&['individual','discretion'].includes(cycle.mode))fail('This cycle is reserved for the owner.','permission-denied');
+   if(old&&(old.evaluator!==uid||old.cycleId!==cycle.id||old.awardId!==a.id||old.excluded||old.overridden))fail('This evaluation cannot be edited.','permission-denied');
+   const pick=await candidate(),c=pick.c;
+   if(old&&old.candidateId!==c.id)fail('Candidate cannot be changed on an existing evaluation.');
+   if(normalize(me.username)===c.normalized||c.aliases?.includes(normalize(me.username)))fail('You cannot evaluate yourself.');
+   if(!eligible(a,c)&&!owner)fail('Candidate classification does not match award.');
+   const rubric=old?.rubric||a.criteria, total=validScores({criteria:rubric},d.scores);
+   const id=key([cycle.id,a.id,c.id,uid].join(':')), existing=await get('evaluations',id);
+   if(existing&&!old)fail('You already have an evaluation for this candidate and award. Edit it from My Evaluations.');
+   const draft=d.draft===true, notes=draft?optional(d.notes):str(d.notes,2000);
+   const matching=await tx.get(db.collection('assignments').where('evaluator','==',uid));
+   const matched=matching.docs.filter(s=>{const x=s.data();return x.cycleId===cycle.id&&x.awardId===a.id&&x.candidateId===c.id;});
+   if(!owner&&cycle.mode==='assigned'&&!matched.some(s=>['pending','completed'].includes(s.data().status)))fail('An assignment is required for this cycle.','permission-denied');
+   let replacement=null;
+   if(d.replacementAssignmentId){
+    requireOwner(); replacement=await get('assignments',d.replacementAssignmentId);
+    if(!replacement||replacement.status!=='pending'||replacement.evaluator===uid||replacement.cycleId!==cycle.id||replacement.awardId!==a.id||replacement.candidateId!==c.id)fail('Replacement assignment no longer matches.');
+   }
+   persistCandidate(pick);
+   write('evaluations',id,{cycleId:cycle.id,awardId:a.id,awardName:a.name,candidateId:c.id,username:c.username,evaluator:uid,evaluatorName:me.username,rubric,scores:d.scores,total,notes,draft,excluded:false,createdAt:old?.createdAt||now,updatedAt:now});
+   if(!draft)for(const s of matching.docs){const x=s.data();if(x.cycleId===cycle.id&&x.awardId===a.id&&x.candidateId===c.id&&x.status==='pending')tx.update(s.ref,{status:'completed'});}
+   if(replacement&&!draft){tx.update(doc('assignments',replacement.id),{status:'replaced',replacementEvaluationId:id,replacedBy:uid});audit(tx,uid,'replace-assigned-evaluation',{assignmentId:replacement.id,evaluationId:id});}
+   audit(tx,uid,action,{id,previous:old||null,draft});return {id};
+  }
+  if(action==='assign'){
+   requireOwner();const [a,cycle,evaluator]=await Promise.all([get('awards',d.awardId),get('cycles',d.cycleId),get('accounts',d.evaluator)]);cycleKey(cycle,a);
+   if(cycle.closed||!evaluator?.active)fail('Cycle or evaluator unavailable.');
+   if(['individual','discretion'].includes(cycle.mode)&&evaluator.role!=='owner')fail('Switch to collaborative or assigned mode to delegate evaluations.');
+   const pick=await candidate(),c=pick.c,id=key([cycle.id,a.id,c.id,evaluator.id].join(':'));
+   const existing=await get('assignments',id), evaluated=await get('evaluations',id);
+   if(existing)fail('Assignment already exists.');
+   persistCandidate(pick);write('assignments',id,{cycleId:cycle.id,awardId:a.id,awardName:a.name,candidateId:c.id,username:c.username,evaluator:evaluator.id,evaluatorName:evaluator.username,status:evaluated&&!evaluated.draft?'completed':'pending',deadline:optional(d.deadline,30)});audit(tx,uid,action,{id});return {};
+  }
+  if(action==='waive'){
+   requireOwner();const a=await get('assignments',d.id);if(!a||a.status!=='pending')fail('No pending assignment.');
+   tx.update(doc('assignments',a.id),{status:'waived',reason:cleanReason(d)});audit(tx,uid,action,{id:a.id,reason:d.reason});return {};
+  }
+  if(action==='overrideEvaluation'){
+   requireOwner();const e=await get('evaluations',d.id);if(!e)fail('Evaluation not found.');
+   const reason=cleanReason(d);
+   const patch=d.exclude===true?{excluded:true}:{excluded:false,overridden:true,total:validScores({criteria:e.rubric},d.scores),scores:d.scores};
+   tx.update(doc('evaluations',e.id),{...patch,overrideReason:reason,updatedAt:now});audit(tx,uid,action,{id:e.id,previous:e,reason});return {};
+  }
+  if(action==='saveWinner'){
+   requireOwner();const [a,cycle]=await Promise.all([get('awards',d.awardId),get('cycles',d.cycleId)]);cycleKey(cycle,a);
+   const pick=d.unawarded===true?null:await candidate(),c=pick?.c;
+   const id=key(cycle.id+':'+a.id),old=await get('winners',id);
+   const evals=rows(await tx.get(db.collection('evaluations').where('cycleId','==',cycle.id))).filter(e=>e.awardId===a.id&&e.candidateId===c?.id&&!e.draft&&!e.excluded);
+   const score=evals.length?Math.round(evals.reduce((s,e)=>s+e.total,0)/evals.length*10)/10:null;
+   const pending=rows(await tx.get(db.collection('assignments').where('cycleId','==',cycle.id))).some(e=>e.awardId===a.id&&e.status==='pending');
+   const prior=rows(await tx.get(db.collection('winners').where('awardId','==',a.id))).filter(w=>w.candidateId===c?.id&&w.cycleId!==cycle.id&&!w.revoked&&!w.unawarded&&w.date<cycle.end).sort((a,b)=>b.date.localeCompare(a.date))[0];
+   const recent=prior&&a.program==='weekly'&&(Date.parse(cycle.end)-Date.parse(prior.date))/86400000<=7;
+   const override=!!(old||cycle.closed||pending||score===null||score<a.threshold||!c||!eligible(a,c)||recent);
+   const reason=override?cleanReason(d):optional(d.reason);
+   if(pick)persistCandidate(pick);
+   write('winners',id,{cycleId:cycle.id,awardId:a.id,awardName:a.name,program:a.program,candidateId:c?.id||null,username:c?.username||'',classification:c?.classification||'',score,date:cycle.end,unawarded:!c,revoked:false,reason,selectedBy:uid,selectedAt:now,notes:optional(d.notes),evaluationIds:evals.map(e=>e.id)});
+   audit(tx,uid,action,{id,previous:old||null,reason});return {id};
+  }
+  if(action==='revokeWinner'){
+   requireOwner();const w=await get('winners',d.id);if(!w||w.unawarded)fail('Award not found.');
+   const reason=cleanReason(d);tx.update(doc('winners',w.id),{revoked:true,revocationReason:reason});audit(tx,uid,action,{id:w.id,reason});return {};
+  }
+  if(action==='updateCandidate'){
+   requireOwner();const c=await get('candidates',d.id);if(!c)fail('Candidate not found.');
+   const username=str(d.username,80),normalized=normalize(username);
+   if(!classes.includes(d.classification))fail('Invalid classification.');
+   const candidates=await all('candidates');
+   if(candidates.some(x=>x.id!==c.id&&(x.normalized===normalized||x.aliases?.includes(normalized))))fail('Username already belongs to another candidate; merge instead.');
+   tx.update(doc('candidates',c.id),{username,normalized,classification:d.classification,aliases:[...new Set([...(c.aliases||[]),c.normalized])].filter(x=>x!==normalized),discordId:optional(d.discordId,30)});audit(tx,uid,action,{id:c.id,previous:c});return {};
+  }
+  if(action==='mergeCandidate'){
+   requireOwner();const [source,target]=await Promise.all([get('candidates',d.id),get('candidates',d.targetId)]);
+   if(!source||!target||source.id===target.id)fail('Choose two different candidates.');
+   const reason=cleanReason(d);
+   const lists=await Promise.all(['evaluations','assignments','winners'].map(c=>all(c)));
+   const moves=lists.flatMap((list,i)=>list.filter(r=>r.candidateId===source.id).map(r=>({r,collection:['evaluations','assignments','winners'][i]})));
+   if(moves.length>180)fail('Too many records for a single merge.');
+   // Keep original IDs and snapshots, but prevent double-counting reviews or assignments.
+   for(const m of moves)if(m.collection!=='winners'&&lists[m.collection==='evaluations'?0:1].some(x=>x.candidateId===target.id&&x.cycleId===m.r.cycleId&&x.awardId===m.r.awardId&&x.evaluator===m.r.evaluator))fail('Conflicting evaluations or assignments must be resolved before merging.');
+   const remapped=new Map();
+   for(const m of moves)if(m.collection==='evaluations')remapped.set(m.r.id,key([m.r.cycleId,m.r.awardId,target.id,m.r.evaluator].join(':')));
+   for(const m of moves){
+    if(m.collection==='winners')continue;
+    const newId=key([m.r.cycleId,m.r.awardId,target.id,m.r.evaluator].join(':'));
+    const {id:oldId,...record}=m.r;
+    tx.create(doc(m.collection,newId),encode({...record,candidateId:target.id}));
+    tx.delete(doc(m.collection,oldId));
+   }
+   for(const w of lists[2]){
+    if(w.candidateId!==source.id&&!(w.evaluationIds||[]).some(id=>remapped.has(id)))continue;
+    tx.update(doc('winners',w.id),{candidateId:w.candidateId===source.id?target.id:w.candidateId,evaluationIds:(w.evaluationIds||[]).map(id=>remapped.get(id)||id)});
+   }
+   tx.update(doc('candidates',target.id),{aliases:[...new Set([...(target.aliases||[]),source.normalized,...(source.aliases||[])])].filter(x=>x!==target.normalized)});
+   tx.delete(doc('candidates',source.id));audit(tx,uid,action,{source,targetId:target.id,reason});return {};
+  }
+  fail('Unknown action.');
+ });
+});
