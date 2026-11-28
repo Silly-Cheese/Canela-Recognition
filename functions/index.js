@@ -6,6 +6,7 @@ const {initializeApp}=require('firebase-admin/app');
 const {getFirestore}=require('firebase-admin/firestore');
 const {key,normalize,validPassword,hashPassword,verify,temporary}=require('./security');
 const crypto=require('node:crypto');
+const {validateEntries,validDate}=require('./attendance');
 initializeApp();
 const db=getFirestore();
 const opts={region:'us-central1',memory:'512MiB',maxInstances:5,concurrency:4,cors:['https://silly-cheese.github.io','https://canela-recognition.web.app','https://canela-recognition.firebaseapp.com','http://localhost:5000','http://127.0.0.1:5000']};
@@ -152,10 +153,42 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
   const persistCandidate=({c,created})=>{if(created)tx.create(doc('candidates',c.id),c);};
   const now=Date.now();
   if(action==='state'){
-   const [awards,cycles,candidates,evaluations,assignments,winners]=await Promise.all(['awards','cycles','candidates','evaluations','assignments','winners'].map(all));
+   const [awards,cycles,candidates,evaluations,assignments,winners,shifts]=await Promise.all(['awards','cycles','candidates','evaluations','assignments','winners','shifts'].map(all));
    const accounts=owner?(await all('accounts')).map(safeAccount):[];
    const history=owner?rows(await tx.get(db.collection('audit').orderBy('at','desc').limit(200))):[];
-   return {me:safeAccount(me),awards,cycles,candidates,evaluations:executive?evaluations:evaluations.filter(e=>e.evaluator===uid),assignments:executive?assignments:assignments.filter(a=>a.evaluator===uid),winners:executive?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})),accounts,history};
+   return {me:safeAccount(me),awards,cycles,candidates,shifts:executive?shifts:shifts.map(({id,date,entries,cancelled})=>({id,date,entries,cancelled:!!cancelled})),evaluations:executive?evaluations:evaluations.filter(e=>e.evaluator===uid),assignments:executive?assignments:assignments.filter(a=>a.evaluator===uid),winners:executive?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})),accounts,history};
+  }
+  if(action==='rosterAdd'){
+   if(!executive)fail('Executive permission required.','permission-denied');
+   const pick=await candidate(),c=pick.c;
+   if(pick.created)tx.create(doc('candidates',c.id),{...c,attendanceActive:true});
+   else tx.update(doc('candidates',c.id),{attendanceActive:true});
+   audit(tx,uid,action,{candidateId:c.id});return {};
+  }
+  if(action==='rosterRemove'){
+   if(!executive)fail('Executive permission required.','permission-denied');
+   const c=await get('candidates',d.id);if(!c)fail('Candidate not found.');
+   tx.update(doc('candidates',c.id),{attendanceActive:false});audit(tx,uid,action,{candidateId:c.id});return {};
+  }
+  if(action==='saveShift'){
+   if(!executive)fail('Executive permission required.','permission-denied');
+   if(!validDate(d.date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(d.time))fail('Choose a valid shift date and time.');
+   const old=d.id?await get('shifts',d.id):null;
+   if(d.id&&!old)fail('Shift not found.');
+   if(old&&(old.cancelled||old.version!==d.version))fail('Shift changed or was cancelled. Refresh and try again.');
+   const people=await all('candidates'), active=people.filter(c=>c.attendanceActive);
+   const allowed=new Set([...active.map(c=>c.id),...(old?.entries||[]).map(e=>e.candidateId)]);
+   if(!validateEntries(d.entries,allowed))fail('Invalid participant or duplicate entry. Refresh if the roster changed.');
+   const entries=d.entries.map(e=>({candidateId:e.candidateId,status:e.status}));
+   const id=old?.id||crypto.randomUUID();
+   write('shifts',id,{title:str(d.title,100),date:d.date,time:d.time,host:optional(d.host,100),notes:optional(d.notes,1000),entries,cancelled:false,version:(old?.version||0)+1,createdAt:old?.createdAt||now,createdBy:old?.createdBy||uid,updatedAt:now,updatedBy:uid});
+   audit(tx,uid,action,{id,previous:old||null});return {id};
+  }
+  if(action==='cancelShift'){
+   requireOwner();const shift=await get('shifts',d.id);if(!shift||shift.cancelled)fail('Active shift not found.');
+   const reason=cleanReason(d);
+   tx.update(doc('shifts',shift.id),{cancelled:true,cancelReason:reason,version:shift.version+1,updatedAt:now,updatedBy:uid});
+   audit(tx,uid,action,{id:shift.id,reason});return {};
   }
   if(action==='changePassword'){
    if(!await verify(d.password,me.hash))fail('Current password incorrect.');
@@ -294,6 +327,9 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    if(!source||!target||source.id===target.id)fail('Choose two different candidates.');
    const reason=cleanReason(d);
    const lists=await Promise.all(['evaluations','assignments','winners'].map(c=>all(c)));
+   const linkedShifts=(await all('shifts')).filter(s=>s.entries.some(e=>e.candidateId===source.id));
+   if(linkedShifts.length>100)fail('Too many shift records for a single merge. Contact the administrator.');
+   if(linkedShifts.some(s=>s.entries.some(e=>e.candidateId===target.id)))fail('Both candidates appear on the same shift. Resolve the attendance records before merging.');
    const moves=lists.flatMap((list,i)=>list.filter(r=>r.candidateId===source.id).map(r=>({r,collection:['evaluations','assignments','winners'][i]})));
    if(moves.length>180)fail('Too many records for a single merge.');
    // Keep original IDs and snapshots, but prevent double-counting reviews or assignments.
@@ -311,7 +347,8 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
     if(w.candidateId!==source.id&&!(w.evaluationIds||[]).some(id=>remapped.has(id)))continue;
     tx.update(doc('winners',w.id),{candidateId:w.candidateId===source.id?target.id:w.candidateId,evaluationIds:(w.evaluationIds||[]).map(id=>remapped.get(id)||id)});
    }
-   tx.update(doc('candidates',target.id),{aliases:[...new Set([...(target.aliases||[]),source.normalized,...(source.aliases||[])])].filter(x=>x!==target.normalized)});
+   for(const s of linkedShifts)tx.update(doc('shifts',s.id),{entries:s.entries.map(e=>e.candidateId===source.id?{...e,candidateId:target.id}:e),version:s.version+1});
+   tx.update(doc('candidates',target.id),{attendanceActive:!!(source.attendanceActive||target.attendanceActive),aliases:[...new Set([...(target.aliases||[]),source.normalized,...(source.aliases||[])])].filter(x=>x!==target.normalized)});
    tx.delete(doc('candidates',source.id));audit(tx,uid,action,{source,targetId:target.id,reason});return {};
   }
   fail('Unknown action.');
