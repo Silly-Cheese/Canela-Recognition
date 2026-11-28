@@ -6,6 +6,7 @@ const {initializeApp}=require('firebase-admin/app');
 const {getFirestore}=require('firebase-admin/firestore');
 const {key,normalize,validPassword,hashPassword,verify,temporary}=require('./security');
 const crypto=require('node:crypto');
+const {defaultMilestones,defaultTemplate,metricLabels,activeWin,localDay,periods,metricCount}=require('./intelligence');
 const {validateEntries,validDate}=require('./attendance');
 initializeApp();
 const db=getFirestore();
@@ -154,11 +155,70 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
   };
   const persistCandidate=({c,created})=>{if(created)tx.create(doc('candidates',c.id),c);};
   const now=Date.now();
+  const settingsRef=doc('settings','generation4');
+  const defaults={weekly:false,monthly:false,timezone:'America/Chicago',mode:'individual',template:defaultTemplate,milestones:defaultMilestones};
+  const readSettings=async()=>({...defaults,...(data(await tx.get(settingsRef))||{})});
+  if(action==='saveGeneration4'){
+   requireOwner();const current=await readSettings();
+   const zone=str(d.timezone,80);try{localDay(new Date(now),zone);}catch{fail('Invalid IANA time zone.');}
+   if(!modes.includes(d.mode))fail('Invalid cycle mode.');
+   const template=str(d.template,4000);
+   if(!template.includes('{recipients}'))fail('Template must include {recipients}.');
+   if(!Array.isArray(d.milestones)||d.milestones.length>30)fail('Maximum 30 milestone rules.');
+   const seen=new Set(),milestones=d.milestones.map(x=>{
+    const id=str(x.id,64);if(!/^[a-zA-Z0-9_-]+$/.test(id)||seen.has(id))fail('Invalid or duplicate milestone ID.');seen.add(id);
+    if(!Object.hasOwn(metricLabels,x.metric)||!Number.isInteger(x.target)||x.target<1||x.target>10000)fail('Invalid milestone metric or target.');
+    const category=optional(x.category,100);
+    if(category&&(x.metric!=='commendations'||!commendationCategories.includes(category)))fail('Invalid milestone category.');
+    const old=current.milestones.find(y=>y.id===id);
+    if(old&&(old.metric!==x.metric||old.target!==x.target||(old.category||'')!==category))fail('Create a new rule ID to change milestone requirements.');
+    return {id,name:str(x.name,100),metric:x.metric,target:x.target,category,active:x.active!==false};
+   });
+   if(current.milestones.some(x=>!seen.has(x.id)))fail('Deactivate existing milestone rules instead of removing them.');
+   tx.set(settingsRef,encode({weekly:d.weekly===true,monthly:d.monthly===true,timezone:zone,mode:d.mode,template,milestones}));
+   audit(tx,uid,action);return {};
+  }
+  if(action==='confirmMilestone'){
+   if(!leadership)fail('Leadership permission required.','permission-denied');
+   const [settings,c]=await Promise.all([readSettings(),get('candidates',d.candidateId)]);
+   const rule=settings.milestones.find(x=>x.id===d.ruleId&&x.active);
+   if(!c||!rule)fail('Candidate or active milestone not found.');
+   const id=key(c.id+':'+rule.id),old=await get('milestoneRecords',id);
+   if(old&&!old.revoked)fail('Milestone already confirmed.');
+   const collection={shifts:'shifts',commendations:'commendations',awards:'winners'}[rule.metric];
+   const count=metricCount({[collection]:await all(collection)},c.id,rule);
+   if(count<rule.target)fail('Current records do not meet the milestone requirement.');
+   write('milestoneRecords',id,{candidateId:c.id,ruleId:rule.id,name:rule.name,metric:rule.metric,target:rule.target,category:rule.category,count,confirmedAt:now,confirmedBy:uid,revoked:false});
+   audit(tx,uid,action,{id,previous:old||null});return {};
+  }
+  if(action==='revokeMilestone'){
+   requireOwner();const x=await get('milestoneRecords',d.id);if(!x||x.revoked)fail('Active milestone not found.');
+   const reason=cleanReason(d);tx.update(doc('milestoneRecords',x.id),{revoked:true,revokedAt:now,reason});audit(tx,uid,action,{id:x.id,reason});return {};
+  }
+  if(action==='markPublished'){
+   requireOwner();const c=await get('cycles',d.id);if(!c)fail('Cycle not found.');
+   const wins=(await all('winners')).filter(w=>w.cycleId===c.id&&activeWin(w));
+   if(!wins.length)fail('No recipients to publish.');
+   const signature=wins.map(w=>w.id+':'+w.selectedAt).sort().join('|');
+   if(d.signature!==signature)fail('Award selections have changed. Refresh and prepare the announcement again.');
+   const old=await get('publications',c.id);
+   write('publications',c.id,{cycleId:c.id,publishedAt:now,publishedBy:uid,signature,channel:optional(d.channel,100)});
+   audit(tx,uid,action,{id:c.id,previous:old||null});return {};
+  }
   if(action==='state'){
-   const [awards,cycles,candidates,evaluations,assignments,winners,shifts,commendations,watchlist]=await Promise.all(['awards','cycles','candidates','evaluations','assignments','winners','shifts','commendations','watchlist'].map(all));
-   const accounts=owner?(await all('accounts')).map(safeAccount):[];
-   const history=owner?rows(await tx.get(db.collection('audit').orderBy('at','desc').limit(200))):[];
-   return {me:safeAccount(me),awards,cycles,candidates,commendations:leadership?commendations:commendations.filter(x=>!x.archived).map(({id,candidateId,category,date,notes,author})=>({id,candidateId,category,date,notes,author:author===uid?uid:''})),watchlist:leadership?watchlist:[],shifts:leadership?shifts:shifts.map(({id,date,entries,cancelled})=>({id,date,entries,cancelled:!!cancelled})),evaluations:leadership?evaluations:evaluations.filter(e=>e.evaluator===uid),assignments:leadership?assignments:assignments.filter(a=>a.evaluator===uid),winners:leadership?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})),accounts,history};
+   const mine=async(collection,field)=>rows(await tx.get(db.collection(collection).where(field,'==',uid)));
+   const [awards,cycles,candidates,evaluations,assignments,winners,shifts,commendations,watchlist,settings,milestoneRecords,publications,accounts,history]=await Promise.all([
+    all('awards'),all('cycles'),all('candidates'),leadership?all('evaluations'):mine('evaluations','evaluator'),leadership?all('assignments'):mine('assignments','evaluator'),all('winners'),all('shifts'),leadership?all('commendations'):rowsQueryActive(),leadership?all('watchlist'):[],readSettings(),all('milestoneRecords'),leadership?all('publications'):[],owner?all('accounts'):[],owner?tx.get(db.collection('audit').orderBy('at','desc').limit(200)).then(rows):[]
+   ]);
+   async function rowsQueryActive(){return rows(await tx.get(db.collection('commendations').where('archived','==',false)));}
+   // Demand-driven cycle automation; no scheduler, extra services or permissions.
+   for(const p of periods(localDay(new Date(now),settings.timezone))){
+    if(!settings[p.program]||cycles.some(c=>c.program===p.program&&c.start===p.start&&c.end===p.end))continue;
+    const id=key([p.program,p.start,p.end].join(':'));
+    const cycle={...p,id,mode:settings.mode,closed:false,createdAt:now,automatic:true};
+    tx.create(doc('cycles',id),cycle);cycles.push(cycle);audit(tx,uid,'automatic-cycle-created',{id,program:p.program});
+   }
+   return {me:safeAccount(me),awards,cycles,candidates,commendations:leadership?commendations:commendations.filter(x=>!x.archived).map(({id,candidateId,category,date,notes,author})=>({id,candidateId,category,date,notes,author:author===uid?uid:''})),watchlist:leadership?watchlist:[],shifts:leadership?shifts:shifts.map(({id,date,entries,cancelled})=>({id,date,entries,cancelled:!!cancelled})),evaluations,assignments,winners:leadership?winners:winners.map(({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})=>({id,candidateId,username,awardName,awardId,cycleId,date,revoked,unawarded,program})),accounts:accounts.map(safeAccount),history,settings:owner?settings:{milestones:settings.milestones,template:leadership?settings.template:defaultTemplate,timezone:settings.timezone},milestoneRecords:leadership?milestoneRecords:milestoneRecords.filter(x=>!x.revoked).map(({id,candidateId,ruleId,name,confirmedAt})=>({id,candidateId,ruleId,name,confirmedAt})),publications};
   }
   if(action==='saveCommendation'){
    const old=d.id?await get('commendations',d.id):null;
@@ -376,6 +436,8 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    if(!source||!target||source.id===target.id)fail('Choose two different candidates.');
    const reason=cleanReason(d);
    const lists=await Promise.all(['evaluations','assignments','winners'].map(c=>all(c)));
+   const milestoneLinks=(await all('milestoneRecords')).filter(x=>x.candidateId===source.id||x.candidateId===target.id);
+   if(milestoneLinks.some(x=>x.candidateId===source.id))fail('Candidate has milestone history. Contact the administrator before merging to preserve confirmation records.');
    const related=(await Promise.all(['commendations','watchlist'].map(all))).flatMap((list,i)=>list.filter(x=>x.candidateId===source.id).map(x=>({id:x.id,collection:['commendations','watchlist'][i]})));
    if(related.length>40)fail('Too many linked engagement records for this merge. Contact the administrator.');
    const linkedShifts=(await all('shifts')).filter(s=>s.entries.some(e=>e.candidateId===source.id));
