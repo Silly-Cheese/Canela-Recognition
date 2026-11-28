@@ -212,8 +212,10 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    ]);
    async function rowsQueryActive(){return rows(await tx.get(db.collection('commendations').where('archived','==',false)));}
    // Demand-driven cycle automation; no scheduler, extra services or permissions.
-   for(const p of periods(localDay(new Date(now),settings.timezone))){
-    if(!settings[p.program]||cycles.some(c=>c.program===p.program&&c.start===p.start&&c.end===p.end))continue;
+   const currentPeriods=periods(localDay(new Date(now),settings.timezone));
+   const suppressed=await Promise.all(currentPeriods.map(p=>get('deletedCyclePeriods',key([p.program,p.start,p.end].join(':')))));
+   for(const [i,p] of currentPeriods.entries()){
+    if(!settings[p.program]||suppressed[i]||cycles.some(c=>c.program===p.program&&c.start===p.start&&c.end===p.end))continue;
     const id=key([p.program,p.start,p.end].join(':'));
     const cycle={...p,id,mode:settings.mode,closed:false,createdAt:now,automatic:true};
     tx.create(doc('cycles',id),cycle);cycles.push(cycle);audit(tx,uid,'automatic-cycle-created',{id,program:p.program});
@@ -331,7 +333,10 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    if(!['weekly','monthly'].includes(d.program)||!/^\d{4}-\d{2}-\d{2}$/.test(d.start)||!/^\d{4}-\d{2}-\d{2}$/.test(d.end)||d.start>d.end||!Number.isFinite(Date.parse(d.start))||!Number.isFinite(Date.parse(d.end)))fail('Invalid period.');
    const list=await all('cycles'), existing=list.find(c=>c.program===d.program&&c.start===d.start&&c.end===d.end);
    if(existing)return {id:existing.id,existing:true};
-   const id=key([d.program,d.start,d.end].join(':'));
+   const periodId=key([d.program,d.start,d.end].join(':'));
+   const suppressed=await get('deletedCyclePeriods',periodId);
+   const id=suppressed?crypto.randomUUID():periodId;
+   if(suppressed)tx.delete(doc('deletedCyclePeriods',periodId));
    tx.create(doc('cycles',id),{program:d.program,name:str(d.name,100),mode:'individual',start:d.start,end:d.end,closed:false,createdAt:now});
    audit(tx,uid,action,{id});return {id};
   }
@@ -340,9 +345,31 @@ exports.api=onCall(opts,withDiagnostics('api',async req=>{
    if(!programs.includes(d.program)||!modes.includes(d.mode)||!/^\d{4}-\d{2}-\d{2}$/.test(d.start)||!/^\d{4}-\d{2}-\d{2}$/.test(d.end)||d.start>d.end||!Number.isFinite(Date.parse(d.start))||!Number.isFinite(Date.parse(d.end)))fail('Invalid cycle dates or mode.');
    const id=d.id||crypto.randomUUID(), old=d.id?await get('cycles',id):null;
    const existing=await all('cycles');if(existing.some(x=>x.id!==id&&x.program===d.program&&x.start===d.start&&x.end===d.end))fail('A cycle for this program and date range already exists.');
+   if(d.id&&!old)fail('Cycle no longer exists.');
    if(old&&old.program!==d.program)fail('Cycle program cannot be changed.');
+   const periodId=key([d.program,d.start,d.end].join(':'));
+   const suppressed=await get('deletedCyclePeriods',periodId);
+   if(suppressed)tx.delete(doc('deletedCyclePeriods',periodId));
    write('cycles',id,{program:d.program,name:str(d.name,100),mode:d.mode,start:d.start,end:d.end,closed:old?.closed||false,createdAt:old?.createdAt||now});
    audit(tx,uid,action,{id});return {id};
+  }
+  if(action==='deleteCycle'){
+   requireOwner();const c=await get('cycles',d.id);if(!c)fail('Cycle not found.');
+   if(d.confirmation!=='DELETE')fail('Type DELETE to confirm permanent deletion.');
+   const reason=cleanReason(d);
+   const collections=['evaluations','assignments','winners'];
+   const linked=await Promise.all(collections.map(name=>tx.get(db.collection(name).where('cycleId','==',c.id))));
+   const publication=await tx.get(doc('publications',c.id));
+   const counts={evaluations:linked[0].size,assignments:linked[1].size,winners:linked[2].size,publications:publication.exists?1:0};
+   if(Object.keys(counts).some(k=>d.counts?.[k]!==counts[k]))fail('Linked records changed. Refresh and review the deletion counts again.');
+   if(Object.values(counts).reduce((a,b)=>a+b,0)>450)fail('Too many linked records for a single safe deletion. Contact the administrator.');
+   for(const snapshot of linked)for(const item of snapshot.docs)tx.delete(item.ref);
+   if(publication.exists)tx.delete(publication.ref);
+   tx.delete(doc('cycles',c.id));
+   // Prevent automatic creation from immediately restoring a deliberately deleted period.
+   write('deletedCyclePeriods',key([c.program,c.start,c.end].join(':')),{program:c.program,start:c.start,end:c.end,deletedAt:now,deletedBy:uid});
+   audit(tx,uid,action,{id:c.id,name:c.name,program:c.program,start:c.start,end:c.end,counts,reason});
+   return {counts};
   }
   if(action==='closeCycle'){
    requireOwner();const c=await get('cycles',d.id);if(!c)fail('Cycle not found.');
