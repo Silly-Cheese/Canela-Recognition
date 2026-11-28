@@ -51,3 +51,7 @@ Botanical spring palette; accessible keyboard-enabled candidate search, prior-aw
 ## Login architecture update
 
 Firebase custom authentication tokens have been removed from the live login and API paths. No service-account signing permissions are needed. Existing owner/password and recognition records are retained. If already initialized, do not run configure-owner again; deploy functions and publish the updated GitHub Pages frontend together. Emergency owner recovery remains a separate privileged procedure. The application uses Firestore-backed opaque sessions and direct client access to Firestore remains denied. GitHub Pages repositories share an origin, so use a dedicated custom domain if other projects on the same origin are not trusted.
+
+## Shift attendance
+
+Executives and the owner can maintain an explicit staff roster and record shifts, marking each roster member present, late, absent, excused or not scheduled. The roster is snapshotted when a shift is saved; removing a member does not erase history. Attendance rates count present and late over present, late and absent; cancelled, excused, unscheduled and unrecorded shifts are excluded. The owner can cancel records with a reason. All authenticated evaluators can see attendance counts for the selected evaluation period; full shift management, notes and CSV exports are limited to executive and owner accounts. Candidate profiles include all-time attendance. No Roblox or Discord API integration; all attendance is recorded manually. Deploy updated Functions and GitHub Pages to enable this feature.
